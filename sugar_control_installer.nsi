@@ -6,7 +6,7 @@
 !include "nsDialogs.nsh"
 
 !define APP_NAME "Sugar Control"
-!define APP_VERSION "1.0.1"
+!define APP_VERSION "1.0.2"
 !define APP_PUBLISHER "CASR-Solutions"
 !define APP_EXE "Sugar Control.exe"
 !define INSTALL_DIR "$PROGRAMFILES64\Sugar Control"

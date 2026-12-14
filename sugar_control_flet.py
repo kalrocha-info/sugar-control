@@ -845,7 +845,7 @@ class SugarControlApp:
                 ft.DropdownOption(key="glucose_desc", text="Maior glicemia"),
                 ft.DropdownOption(key="glucose_asc", text="Menor glicemia"),
             ],
-            on_change=lambda e: self.on_sort_change(e.control.value),
+            on_select=lambda e: self.on_sort_change(e.control.value),
         )
         return ft.Column([
             self.summary_cards,

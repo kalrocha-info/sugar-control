@@ -11,7 +11,7 @@ set APP_EXE=Sugar Control.exe
 cd /d "%PROJECT_DIR%"
 
 echo ==========================================
-echo Building Sugar Control v1.0.1
+echo Building Sugar Control v1.0.2
 echo ==========================================
 
 REM Ensure the flet CLI (installed under the user site Scripts) is reachable
@@ -22,7 +22,7 @@ if errorlevel 1 (
 
 echo.
 echo [1/3] Packaging executable with flet pack...
-flet pack sugar_control_flet.py -n "Sugar Control" -i icon.ico --product-name "Sugar Control" --product-version "1.0.1" --company-name "CASR-Solutions" --copyright "Copyright (c) 2026 CASR-Solutions" -y
+flet pack sugar_control_flet.py -n "Sugar Control" -i icon.ico --product-name "Sugar Control" --product-version "1.0.2" --company-name "CASR-Solutions" --copyright "Copyright (c) 2026 CASR-Solutions" -y
 if errorlevel 1 (
     echo ERROR: flet pack failed
     exit /b 1
@@ -58,6 +58,6 @@ echo ==========================================
 echo Build complete!
 echo ==========================================
 echo Executable: %PROJECT_DIR%\%APP_EXE%
-echo Installer:  %PROJECT_DIR%\Sugar Control Setup 1.0.1.exe
+echo Installer:  %PROJECT_DIR%\Sugar Control Setup 1.0.2.exe
 echo ==========================================
 endlocal
