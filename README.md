@@ -41,8 +41,14 @@ python -m unittest -v test_sugar_control_flet.py
 build_installer.bat
 ```
 
-O script gera o executável com Flet/PyInstaller e, quando o NSIS estiver instalado,
-o instalador Windows.
+O instalador Flet instala em `C:\Program Files\Sugar Control` e solicita confirmação
+de administrador do Windows (UAC). Ele detecta a instalação atual e oferece:
+
+- **Atualizar:** substitui os arquivos do programa e preserva o banco em
+  `%APPDATA%\Sugar Control\glucemia.db`.
+- **Reinstalar do zero:** reinstala os arquivos do programa, mantendo o banco.
+- **Desinstalar:** remove o programa; os dados são mantidos por padrão, com opção
+  explícita para removê-los também.
 
 ## Versão Electron/React
 

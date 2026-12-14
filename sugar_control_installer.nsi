@@ -1,348 +1,252 @@
-﻿; Sugar Control - NSIS Installer Script
+; Sugar Control - machine-wide NSIS installer
 ; Build: makensis sugar_control_installer.nsi
-; Encoding: UTF-8
 
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
-!include "InstallOptions.nsh"
-!include "WinMessages.nsh"
+!include "nsDialogs.nsh"
 
-; ===== Configuration =====
 !define APP_NAME "Sugar Control"
-!define APP_VERSION "1.0.0"
+!define APP_VERSION "1.0.1"
 !define APP_PUBLISHER "CASR-Solutions"
 !define APP_EXE "Sugar Control.exe"
 !define INSTALL_DIR "$PROGRAMFILES64\Sugar Control"
-!define UNINSTALLER_NAME "uninstall.exe"
 !define APPDATA_DIR "$APPDATA\Sugar Control"
+!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Sugar Control"
+!define UNINSTALLER_NAME "uninstall.exe"
 
-; ===== General Settings =====
 Name "${APP_NAME} ${APP_VERSION}"
 OutFile "Sugar Control Setup ${APP_VERSION}.exe"
 InstallDir "${INSTALL_DIR}"
 RequestExecutionLevel admin
 ShowInstDetails show
 
-; ===== Modern UI =====
 !define MUI_ICON "icon.ico"
 !define MUI_UNICON "icon.ico"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${APP_EXE}"
 !define MUI_FINISHPAGE_RUN_TEXT "Executar ${APP_NAME}"
 !define MUI_WELCOMEPAGE_TITLE "Bem-vindo ao Assistente de Instalação do ${APP_NAME}"
-!define MUI_WELCOMEPAGE_TEXT "Este assistente instalará o ${APP_NAME} ${APP_VERSION} no seu computador."
+!define MUI_WELCOMEPAGE_TEXT "Este assistente atualizará a instalação existente. O Windows solicitará confirmação de administrador."
 !define MUI_UNWELCOMEPAGE_TITLE "Desinstalar ${APP_NAME}"
-!define MUI_UNWELCOMEPAGE_TEXT "Este assistente removerá o ${APP_NAME} do seu computador."
+!define MUI_UNWELCOMEPAGE_TEXT "Este assistente removerá a instalação do Sugar Control."
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "LICENSE.txt"
-Page custom InstallTypePageCreate InstallTypePageLeave
-!insertmacro MUI_PAGE_DIRECTORY
-Page custom DesktopShortcutPageCreate DesktopShortcutPageLeave
-Page custom DataPreservationPageCreate DataPreservationPageLeave
+Page custom InstallActionPageCreate InstallActionPageLeave
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 
 !insertmacro MUI_UNPAGE_WELCOME
 !insertmacro MUI_UNPAGE_CONFIRM
-Page custom UninstallTypePageCreate UninstallTypePageLeave
+Page custom UninstallDataPageCreate UninstallDataPageLeave
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_UNPAGE_FINISH
 
 !insertmacro MUI_LANGUAGE "PortugueseBR"
 
-; ===== Variables =====
-Var StartMenuFolder
-Var CreateDesktopShortcut
-Var DesktopShortcutCheckbox
 Var InstallType
-Var UninstallType
 Var PreviousVersion
-Var PreserveDatabase
+Var PreviousInstall
+Var UpdateRadio
+Var FreshRadio
+Var RemoveRadio
+Var ActionInfo
+Var RemoveDataCheckbox
+Var RemoveUserData
 
-; Install types
-!define INSTALL_TYPE_FRESH 0
-!define INSTALL_TYPE_REPAIR 1
-!define INSTALL_TYPE_UPDATE 2
+!define INSTALL_TYPE_UPDATE 0
+!define INSTALL_TYPE_FRESH 1
+!define INSTALL_TYPE_REMOVE 2
 
-; Uninstall types
-!define UNINSTALL_TYPE_KEEP_DATA 0
-!define UNINSTALL_TYPE_REMOVE_ALL 1
+Function UpdateActionInfo
+    ${Switch} $InstallType
+        ${Case} ${INSTALL_TYPE_UPDATE}
+            ${NSD_SetText} $ActionInfo "Feche o aplicativo antes de continuar. Atualiza os arquivos do programa e mantém o banco de dados atual."
+        ${Case} ${INSTALL_TYPE_FRESH}
+            ${NSD_SetText} $ActionInfo "Feche o aplicativo antes de continuar. Reinstala os arquivos do programa e mantém o banco de dados atual."
+        ${Case} ${INSTALL_TYPE_REMOVE}
+            ${NSD_SetText} $ActionInfo "Remove o programa. O banco será mantido, salvo se você marcar a opção abaixo."
+    ${EndSwitch}
+FunctionEnd
 
-; ===== Helper Functions =====
-Function GetInstallType
-    Push $0
-    ClearErrors
-    ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "DisplayVersion"
-    StrCpy $PreviousVersion $0
-    ${If} $PreviousVersion == ""
-        StrCpy $InstallType ${INSTALL_TYPE_FRESH}
-    ${ElseIf} $PreviousVersion != "${APP_VERSION}"
+Function InstallActionPageCreate
+    !insertmacro MUI_HEADER_TEXT "Ação da instalação" "Atualize, reinstale do zero ou desinstale o programa"
+    nsDialogs::Create 1018
+    Pop $0
+
+    ${NSD_CreateRadioButton} 20 18 100% 14u "Atualizar instalação (manter o banco de dados)"
+    Pop $UpdateRadio
+    ${NSD_OnClick} $UpdateRadio SetUpdateAction
+
+    ${NSD_CreateRadioButton} 20 45 100% 14u "Reinstalar do zero (manter o banco de dados)"
+    Pop $FreshRadio
+    ${NSD_OnClick} $FreshRadio SetFreshAction
+
+    ${NSD_CreateRadioButton} 20 72 100% 14u "Remover / desinstalar o programa"
+    Pop $RemoveRadio
+    ${NSD_OnClick} $RemoveRadio SetRemoveAction
+
+    ${NSD_CreateLabel} 20 105 100% 42u ""
+    Pop $ActionInfo
+    Call UpdateActionInfo
+
+    ${NSD_CreateCheckbox} 20 153 100% 28u "Ao desinstalar, remover também o banco e os backups do usuário"
+    Pop $RemoveDataCheckbox
+
+    ${If} $InstallType == ${INSTALL_TYPE_UPDATE}
+        ${NSD_Check} $UpdateRadio
+    ${ElseIf} $InstallType == ${INSTALL_TYPE_FRESH}
+        ${NSD_Check} $FreshRadio
+    ${Else}
+        ${NSD_Check} $RemoveRadio
+    ${EndIf}
+
+    ${If} $PreviousInstall != ""
+        ${NSD_CreateLabel} 20 190 100% 50u "Instalação existente detectada em: $PreviousInstall. Atualizar ou reinstalar substituirá os arquivos do programa sem alterar o banco em %APPDATA%\Sugar Control."
+        Pop $0
+    ${EndIf}
+
+    nsDialogs::Show
+FunctionEnd
+
+Function SetUpdateAction
+    StrCpy $InstallType ${INSTALL_TYPE_UPDATE}
+    Call UpdateActionInfo
+FunctionEnd
+
+Function SetFreshAction
+    StrCpy $InstallType ${INSTALL_TYPE_FRESH}
+    Call UpdateActionInfo
+FunctionEnd
+
+Function SetRemoveAction
+    StrCpy $InstallType ${INSTALL_TYPE_REMOVE}
+    Call UpdateActionInfo
+FunctionEnd
+
+Function InstallActionPageLeave
+    ${NSD_GetState} $UpdateRadio $0
+    ${If} $0 == ${BST_CHECKED}
         StrCpy $InstallType ${INSTALL_TYPE_UPDATE}
     ${Else}
-        StrCpy $InstallType ${INSTALL_TYPE_REPAIR}
+        ${NSD_GetState} $FreshRadio $0
+        ${If} $0 == ${BST_CHECKED}
+            StrCpy $InstallType ${INSTALL_TYPE_FRESH}
+        ${Else}
+            StrCpy $InstallType ${INSTALL_TYPE_REMOVE}
+        ${EndIf}
     ${EndIf}
-    Pop $0
+    ${NSD_GetState} $RemoveDataCheckbox $RemoveUserData
 FunctionEnd
 
-; ===== Install Type Page =====
-Function InstallTypePageCreate
-    !insertmacro MUI_HEADER_TEXT "Tipo de Instalação" "Escolha o tipo de instalação"
-
-    ; Detect install type BEFORE creating controls (GetInstallType uses $0)
-    Call GetInstallType
-
-    nsDialogs::Create 1018
-    Pop $0
-
-    ${NSD_CreateRadioButton} 20 20 100% 12u "Instalação Nova (recomendado para primeira instalação)"
-    Pop $R0
-    ${NSD_OnClick} $R0 InstallTypeFreshClick
-
-    ${NSD_CreateRadioButton} 20 50 100% 12u "Reparar Instalação Existente (mantém configurações e dados)"
-    Pop $R1
-    ${NSD_OnClick} $R1 InstallTypeRepairClick
-
-    ${NSD_CreateRadioButton} 20 80 100% 12u "Atualizar Versão Existente (mantém configurações e dados)"
-    Pop $R2
-    ${NSD_OnClick} $R2 InstallTypeUpdateClick
-
-    ; Select default based on detection
-    ${Switch} $InstallType
-        ${Case} ${INSTALL_TYPE_FRESH}
-            ${NSD_Check} $R0
-        ${Case} ${INSTALL_TYPE_REPAIR}
-            ${NSD_Check} $R1
-        ${Case} ${INSTALL_TYPE_UPDATE}
-            ${NSD_Check} $R2
-    ${EndSwitch}
-
-    nsDialogs::Show
-FunctionEnd
-
-Function InstallTypeFreshClick
-    StrCpy $InstallType ${INSTALL_TYPE_FRESH}
-FunctionEnd
-
-Function InstallTypeRepairClick
-    StrCpy $InstallType ${INSTALL_TYPE_REPAIR}
-FunctionEnd
-
-Function InstallTypeUpdateClick
-    StrCpy $InstallType ${INSTALL_TYPE_UPDATE}
-FunctionEnd
-
-Function InstallTypePageLeave
-    ${Switch} $InstallType
-        ${Case} ${INSTALL_TYPE_FRESH}
-            ; Fresh install - use default directory
-            StrCpy $INSTDIR "${INSTALL_DIR}"
-        ${Case} ${INSTALL_TYPE_REPAIR}
-            ; Repair - read existing install dir (fallback to default if empty)
-            ReadRegStr $0 HKLM "Software\${APP_NAME}" "Install_Dir"
-            ${If} $0 != ""
-                StrCpy $INSTDIR $0
-            ${Else}
-                StrCpy $INSTDIR "${INSTALL_DIR}"
-            ${EndIf}
-        ${Case} ${INSTALL_TYPE_UPDATE}
-            ; Update - read existing install dir (fallback to default if empty)
-            ReadRegStr $0 HKLM "Software\${APP_NAME}" "Install_Dir"
-            ${If} $0 != ""
-                StrCpy $INSTDIR $0
-            ${Else}
-                StrCpy $INSTDIR "${INSTALL_DIR}"
-            ${EndIf}
-        ${Default}
-            StrCpy $INSTDIR "${INSTALL_DIR}"
-    ${EndSwitch}
-FunctionEnd
-
-; ===== Uninstall Type Page =====
-Function UninstallTypePageCreate
-    !insertmacro MUI_HEADER_TEXT "Tipo de Desinstalação" "Escolha o que remover"
-    nsDialogs::Create 1018
-    Pop $0
-
-    ${NSD_CreateRadioButton} 20 20 100% 12u "Remover apenas o programa (manter dados e configurações em %APPDATA%)"
-    Pop $0
-    ${NSD_OnClick} $0 UninstallKeepDataClick
-
-    ${NSD_CreateRadioButton} 20 50 100% 12u "Remover tudo (programa + dados + configurações + banco de dados)"
-    Pop $1
-    ${NSD_OnClick} $1 UninstallRemoveAllClick
-
-    ${NSD_Check} $0
-    StrCpy $UninstallType ${UNINSTALL_TYPE_KEEP_DATA}
-
-    nsDialogs::Show
-FunctionEnd
-
-Function UninstallKeepDataClick
-    StrCpy $UninstallType ${UNINSTALL_TYPE_KEEP_DATA}
-FunctionEnd
-
-Function UninstallRemoveAllClick
-    StrCpy $UninstallType ${UNINSTALL_TYPE_REMOVE_ALL}
-FunctionEnd
-
-Function UninstallTypePageLeave
-FunctionEnd
-
-; ===== Install =====
-Section "MainSection" SEC01
+Section "Sugar Control"
     SetShellVarContext all
+
+    ${If} $InstallType == ${INSTALL_TYPE_REMOVE}
+        Delete "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk"
+        Delete "$SMPROGRAMS\${APP_NAME}\Desinstalar.lnk"
+        RMDir "$SMPROGRAMS\${APP_NAME}"
+        Delete "$DESKTOP\${APP_NAME}.lnk"
+        RMDir /r "$INSTDIR"
+        DeleteRegKey HKLM "${UNINSTALL_KEY}"
+        DeleteRegKey HKLM "Software\${APP_NAME}"
+
+        ${If} $RemoveUserData == ${BST_CHECKED}
+            RMDir /r "${APPDATA_DIR}"
+        ${EndIf}
+
+        Quit
+    ${EndIf}
+
+    ${If} $InstallType == ${INSTALL_TYPE_FRESH}
+        RMDir /r "$INSTDIR"
+    ${EndIf}
+
+    CreateDirectory "$INSTDIR"
     SetOutPath "$INSTDIR"
-
-    ${Switch} $InstallType
-        ${Case} ${INSTALL_TYPE_FRESH}
-            File "${APP_EXE}"
-            File "icon.ico"
-        ${Case} ${INSTALL_TYPE_REPAIR}
-            ; Always replace exe and icon for repair
-            File "${APP_EXE}"
-            File "icon.ico"
-        ${Case} ${INSTALL_TYPE_UPDATE}
-            File "${APP_EXE}"
-            File "icon.ico"
-    ${EndSwitch}
-
-    ; Create uninstaller
+    File "${APP_EXE}"
+    File "icon.ico"
     WriteUninstaller "$INSTDIR\${UNINSTALLER_NAME}"
 
-    ; Registry for uninstall
-    WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "DisplayName" "${APP_NAME}"
-    WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "DisplayVersion" "${APP_VERSION}"
-    WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "Publisher" "${APP_PUBLISHER}"
-    WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "UninstallString" '"$INSTDIR\${UNINSTALLER_NAME}"'
-    WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "InstallLocation" "$INSTDIR"
-    WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "NoModify" 0
-    WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "NoRepair" 0
-
-    ; Install dir registry
+    WriteRegStr HKLM "${UNINSTALL_KEY}" "DisplayName" "${APP_NAME}"
+    WriteRegStr HKLM "${UNINSTALL_KEY}" "DisplayVersion" "${APP_VERSION}"
+    WriteRegStr HKLM "${UNINSTALL_KEY}" "Publisher" "${APP_PUBLISHER}"
+    WriteRegStr HKLM "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\${UNINSTALLER_NAME}"'
+    WriteRegStr HKLM "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
+    WriteRegDWORD HKLM "${UNINSTALL_KEY}" "NoModify" 1
+    WriteRegDWORD HKLM "${UNINSTALL_KEY}" "NoRepair" 1
     WriteRegStr HKLM "Software\${APP_NAME}" "Install_Dir" "$INSTDIR"
 
-    ; Database preservation for updates
-    ${If} $InstallType == ${INSTALL_TYPE_UPDATE}
-        ${AndIf} $PreserveDatabase == 0
-        CreateDirectory "${APPDATA_DIR}\backups"
-        CopyFiles /SILENT "${APPDATA_DIR}\glucemia.db" "${APPDATA_DIR}\backups\glucemia_pre_update.db"
-        Delete "${APPDATA_DIR}\glucemia.db"
-        Delete "${APPDATA_DIR}\glucemia.db-wal"
-        Delete "${APPDATA_DIR}\glucemia.db-shm"
-    ${EndIf}
-
-    ; Start Menu shortcuts
     CreateDirectory "$SMPROGRAMS\${APP_NAME}"
     CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\icon.ico" 0
     CreateShortCut "$SMPROGRAMS\${APP_NAME}\Desinstalar.lnk" "$INSTDIR\${UNINSTALLER_NAME}" "" "$INSTDIR\icon.ico" 0
-
-    ; Desktop shortcut (optional)
-    ${If} $CreateDesktopShortcut == 1
-        CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\icon.ico" 0
-    ${EndIf}
-
-    ; The application creates its own %APPDATA% data directory on first run.
-    ; Do not create it here: the elevated installer's $APPDATA differs from the user's.
-
-    ; Write install type to registry for uninstaller reference
-    WriteRegDWORD HKLM "Software\${APP_NAME}" "Install_Type" $InstallType
+    CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\icon.ico" 0
 SectionEnd
 
-; ===== Database Preservation Page =====
-Function DataPreservationPageCreate
-    !insertmacro MUI_HEADER_TEXT "Dados do Aplicativo" "Escolha como tratar o banco de dados existente"
+Function UninstallDataPageCreate
+    !insertmacro MUI_HEADER_TEXT "Dados do aplicativo" "Escolha se os dados também devem ser removidos ao desinstalar"
     nsDialogs::Create 1018
     Pop $0
 
-    ${If} $InstallType == ${INSTALL_TYPE_FRESH}
-        ${NSD_CreateLabel} 20 20 100% 30u "Nenhuma instalação anterior foi detectada. Os dados existentes, se houverem, serão mantidos."
-    ${Else}
-        ${NSD_CreateLabel} 20 20 100% 30u "Instalação existente detectada. Escolha manter ou substituir o banco de dados local."
-    ${EndIf}
-
-    ${NSD_CreateCheckbox} 20 70 100% 14u "Manter banco de dados existente"
-    Pop $R0
-    ${NSD_Check} $R0
-    StrCpy $PreserveDatabase 1
-
-    ${NSD_CreateLabel} 20 95 100% 38u "Manter preserva medições e configurações. Se não manter, será criado um backup automático antes da substituição."
-    Pop $R1
-
-    nsDialogs::Show
-FunctionEnd
-
-Function DataPreservationPageLeave
-    ${NSD_GetState} $R0 $0
-    StrCpy $PreserveDatabase $0
-FunctionEnd
-
-; ===== Desktop Shortcut Page =====
-Function DesktopShortcutPageCreate
-    !insertmacro MUI_HEADER_TEXT "Atalhos" "Escolha onde criar atalhos"
-    nsDialogs::Create 1018
+    ${NSD_CreateLabel} 20 25 100% 38u "Atualizar ou reinstalar mantém o banco. Ao desinstalar, os dados em %APPDATA%\Sugar Control também são mantidos por padrão."
     Pop $0
-
-    ${NSD_CreateCheckbox} 20 20 100% 12u "Criar atalho na Área de Trabalho"
-    Pop $DesktopShortcutCheckbox
-    ${If} $CreateDesktopShortcut != 0
-        ${NSD_Check} $DesktopShortcutCheckbox
-    ${EndIf}
-
+    ${NSD_CreateCheckbox} 20 75 100% 30u "Remover também o banco de dados, backups e configurações"
+    Pop $RemoveDataCheckbox
     nsDialogs::Show
 FunctionEnd
 
-Function DesktopShortcutPageLeave
-    ${NSD_GetState} $DesktopShortcutCheckbox $0
-    StrCpy $CreateDesktopShortcut $0
+Function UninstallDataPageLeave
+    ${NSD_GetState} $RemoveDataCheckbox $RemoveUserData
 FunctionEnd
 
-; ===== Uninstall =====
 Section "Uninstall"
-    ; $UninstallType is set by the uninstall type page (default KEEP_DATA in un.onInit)
     SetShellVarContext all
-
+    Delete "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk"
+    Delete "$SMPROGRAMS\${APP_NAME}\Desinstalar.lnk"
+    RMDir "$SMPROGRAMS\${APP_NAME}"
+    Delete "$DESKTOP\${APP_NAME}.lnk"
     Delete "$INSTDIR\${APP_EXE}"
     Delete "$INSTDIR\icon.ico"
     Delete "$INSTDIR\${UNINSTALLER_NAME}"
+    RMDir "$INSTDIR"
 
-    RMDir /r "$SMPROGRAMS\${APP_NAME}"
-    Delete "$DESKTOP\${APP_NAME}.lnk"
-
-    ${If} $UninstallType == ${UNINSTALL_TYPE_REMOVE_ALL}
-        ; Remove all user data including database
+    ${If} $RemoveUserData == ${BST_CHECKED}
         RMDir /r "${APPDATA_DIR}"
     ${EndIf}
 
-    DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
+    DeleteRegKey HKLM "${UNINSTALL_KEY}"
     DeleteRegKey HKLM "Software\${APP_NAME}"
-
-    RMDir "$INSTDIR"
 SectionEnd
 
-; ===== Language =====
 Function .onInit
     SetRegView 64
-    ; Always start with the default installation directory
-    StrCpy $INSTDIR "${INSTALL_DIR}"
-    ; Default install type = fresh
-    StrCpy $InstallType ${INSTALL_TYPE_FRESH}
-    ; Default: create desktop shortcut
-    StrCpy $CreateDesktopShortcut 1
-    StrCpy $PreserveDatabase 1
+    SetShellVarContext all
+    ReadRegStr $INSTDIR HKLM "Software\${APP_NAME}" "Install_Dir"
+    ${If} $INSTDIR == ""
+        StrCpy $INSTDIR "${INSTALL_DIR}"
+    ${EndIf}
+    StrCpy $RemoveUserData ${BST_UNCHECKED}
+
+    ReadRegStr $PreviousVersion HKLM "${UNINSTALL_KEY}" "DisplayVersion"
+    ReadRegStr $0 HKLM "${UNINSTALL_KEY}" "InstallLocation"
+    ${If} $0 != ""
+        StrCpy $INSTDIR $0
+    ${EndIf}
+    ${If} $PreviousVersion != ""
+        StrCpy $InstallType ${INSTALL_TYPE_UPDATE}
+    ${ElseIf} ${FileExists} "${APPDATA_DIR}\glucemia.db"
+        StrCpy $InstallType ${INSTALL_TYPE_UPDATE}
+    ${Else}
+        StrCpy $InstallType ${INSTALL_TYPE_FRESH}
+    ${EndIf}
+
+    StrCpy $PreviousInstall $0
+    ${If} $PreviousInstall == ""
+        ReadRegStr $PreviousInstall HKLM "Software\${APP_NAME}" "Install_Dir"
+    ${EndIf}
 FunctionEnd
 
-; ===== Uninstall Init =====
 Function un.onInit
     SetRegView 64
-    ; Safe default when uninstalling silently: keep user data
-    StrCpy $UninstallType ${UNINSTALL_TYPE_KEEP_DATA}
+    SetShellVarContext all
+    StrCpy $RemoveUserData ${BST_UNCHECKED}
 FunctionEnd
-
-; ===== Helper =====
-Function CreateUninstallReg
-    WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "DisplayIcon" "${INSTALL_DIR}\icon.ico"
-FunctionEnd
-
-; ===== Build =====
-; Save as: sugar_control_installer.nsi
-; Run: makensis sugar_control_installer.nsi
