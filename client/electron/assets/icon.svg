@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bloodGradient" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#dc2626;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#991b1b;stop-opacity:1" />
+    </linearGradient>
+    <linearGradient id="syringeGradient" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" style="stop-color:#e5e7eb;stop-opacity:1" />
+      <stop offset="50%" style="stop-color:#ffffff;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#d1d5db;stop-opacity:1" />
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#000000" flood-opacity="0.2"/>
+    </filter>
+  </defs>
+  
+  <!-- Background circle -->
+  <circle cx="128" cy="128" r="120" fill="#f8fafc" stroke="#e2e8f0" stroke-width="2" filter="url(#shadow)"/>
+  
+  <!-- Syringe barrel -->
+  <rect x="98" y="48" width="60" height="120" rx="5" fill="url(#syringeGradient)" stroke="#9ca3af" stroke-width="1.5" filter="url(#shadow)"/>
+  
+  <!-- Syringe plunger -->
+  <rect x="103" y="36" width="50" height="18" rx="3" fill="#6b7280" filter="url(#shadow)"/>
+  <rect x="118" y="28" width="20" height="12" rx="2" fill="#4b5563" filter="url(#shadow)"/>
+  
+  <!-- Measurement lines on barrel -->
+  <g stroke="#9ca3af" stroke-width="1" opacity="0.6">
+    <line x1="98" y1="68" x2="158" y2="68"/>
+    <line x1="98" y1="88" x2="158" y2="88"/>
+    <line x1="98" y1="108" x2="158" y2="108"/>
+    <line x1="98" y1="128" x2="158" y2="128"/>
+    <line x1="98" y1="148" x2="158" y2="148"/>
+  </g>
+  
+  <!-- Blood inside syringe (fill level) -->
+  <rect x="100" y="88" width="56" height="76" rx="3" fill="url(#bloodGradient)" opacity="0.9"/>
+  
+  <!-- Needle hub -->
+  <rect x="113" y="168" width="30" height="12" rx="2" fill="#e5e7eb" stroke="#9ca3af" stroke-width="1"/>
+  <circle cx="128" cy="174" r="6" fill="#d1d5db" stroke="#9ca3af" stroke-width="1"/>
+  
+  <!-- Needle -->
+  <line x1="128" y1="174" x2="128" y2="198" stroke="#6b7280" stroke-width="2" stroke-linecap="round"/>
+  <line x1="126" y1="190" x2="130" y2="194" stroke="#6b7280" stroke-width="1.5" stroke-linecap="round"/>
+  <line x1="130" y1="190" x2="126" y2="194" stroke="#6b7280" stroke-width="1.5" stroke-linecap="round"/>
+  
+  <!-- Blood drop falling from needle -->
+  <g filter="url(#shadow)">
+    <path d="M128 200 Q118 220 128 240 Q138 220 128 200" fill="url(#bloodGradient)" stroke="#dc2626" stroke-width="1"/>
+    <ellipse cx="128" cy="208" rx="6" ry="4" fill="#fecaca" opacity="0.6"/>
+  </g>
+  
+  <!-- Glucose text indicator -->
+  <text x="128" y="230" font-family="system-ui, sans-serif" font-size="11" font-weight="600" fill="#6b7280" text-anchor="middle">mg/dL</text>
+</svg>

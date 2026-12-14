@@ -1,0 +1,101 @@
+{
+  "name": "sugar-control",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "electron/main.cjs",
+  "description": "Controle de glicemia - Sugar Control",
+  "author": "CASR-Solutions",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "test": "npm run lint && npm run build && npm run build:server",
+    "build:server": "npm --prefix ../server run build",
+    "lint": "oxlint",
+    "preview": "vite preview",
+    "electron:dev": "npm run build:server && concurrently -k \"npm run dev\" \"wait-on http://localhost:5173 && cross-env NODE_ENV=development electron .\"",
+    "electron:build": "npm run build:server && npm run build && electron-builder",
+    "electron:pack": "npm run build:server && npm run build && electron-builder --dir"
+  },
+  "dependencies": {
+    "clsx": "^2.1.1",
+    "date-fns": "^4.4.0",
+    "lucide-react": "^1.88.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "recharts": "^3.11.3"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^26.6.6",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "autoprefixer": "^10.7.1",
+    "concurrently": "^10.1.0",
+    "cross-env": "^7.0.3",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "oxlint": "^1.94.0",
+    "postcss": "^8.5.34",
+    "sharp": "^0.35.6",
+    "tailwindcss": "^4.3.5",
+    "typescript": "~7.0.2",
+    "vite": "^8.4.0",
+    "wait-on": "^9.5.1"
+  },
+  "build": {
+    "appId": "com.casr.sugarcontrol",
+    "productName": "Sugar Control",
+    "copyright": "Copyright © 2026 CASR-Solutions",
+    "directories": {
+      "output": "dist-electron"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "!electron/dist/scripts/**/*",
+      "!electron/dist/db/init.js",
+      "!electron/dist/db/seed.js"
+    ],
+    "extraResources": [
+      {
+        "from": "electron/data",
+        "to": "data",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "../server/dist",
+        "to": "server/dist",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "../server/node_modules",
+        "to": "server/node_modules",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "../server/package.json",
+        "to": "server/package.json"
+      }
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "electron/assets/icon-256.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "include": "installer.nsh"
+    }
+  }
+}

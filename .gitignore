@@ -1,0 +1,17 @@
+node_modules/
+dist/
+dist-electron/
+build/
+__pycache__/
+*.pyc
+*.log
+*.db
+*.db-*
+*.xls
+*.xlsm
+*.xlsx
+*.exe
+*.blockmap
+nul
+Sugar Control.spec
+SugarControl.spec

@@ -1,0 +1,17 @@
+Sugar Control - Licenca de Uso
+==============================
+
+Copyright (c) 2026 CASR-Solutions
+
+Este software e fornecido "como esta", sem garantias de qualquer tipo,
+expressas ou implicitas, incluindo mas nao se limitando a garantias de
+comercializacao, adequacao a um proposito especifico e nao violacao.
+
+O uso deste software e por sua conta e risco. O autor nao se responsabiliza
+por quaisquer danos decorrentes do uso deste software.
+
+Este software destina-se apenas a fins de monitoramento pessoal de glicemia.
+Nao substitui aconselhamento medico profissional. Consulte sempre seu medico
+ou profissional de saude qualificado para decisoes relacionadas a sua saude.
+
+Ao instalar e usar este software, voce concorda com estes termos.

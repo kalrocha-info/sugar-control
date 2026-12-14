@@ -1,0 +1,1489 @@
+"""
+Sugar Control - Python + Flet Prototype
+Single file: pyinstaller --onefile --noconsole sugar_control.py
+"""
+import flet as ft
+import sqlite3
+import json
+import os
+import shutil
+import sys
+from datetime import datetime, date, time, timedelta
+from pathlib import Path
+
+APP_NAME = "Sugar Control"
+GLUCOSE_MIN = 10
+GLUCOSE_MAX = 1000
+MAX_BACKUPS = 10
+REQUIRED_TABLES = {"measurements", "measurement_types"}
+
+_APPDATA = os.getenv("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
+DB_DIR = os.path.join(_APPDATA, APP_NAME)
+os.makedirs(DB_DIR, exist_ok=True)
+DB_PATH = os.path.join(DB_DIR, "glucemia.db")
+CONFIG_PATH = os.path.join(DB_DIR, "settings.json")
+
+def _load_backup_dir():
+    configured = os.getenv("SUGAR_CONTROL_BACKUP_DIR")
+    if configured:
+        return configured
+    try:
+        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+            value = json.load(f).get("backup_dir")
+            if value:
+                return value
+    except (OSError, json.JSONDecodeError):
+        pass
+    return os.path.join(DB_DIR, "backups")
+
+BACKUP_DIR = _load_backup_dir()
+os.makedirs(BACKUP_DIR, exist_ok=True)
+
+def set_backup_dir(path):
+    global BACKUP_DIR
+    if not path or not str(path).strip():
+        raise ValueError("Selecione uma pasta de backup.")
+    BACKUP_DIR = os.path.abspath(os.path.expandvars(os.path.expanduser(str(path).strip())))
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    try:
+        data = {}
+        try:
+            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            pass
+        data["backup_dir"] = BACKUP_DIR
+        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except OSError as ex:
+        raise OSError(f"Não foi possível salvar a configuração: {ex}")
+    return BACKUP_DIR
+
+# ===== DATABASE =====
+def init_db():
+    conn = get_conn()
+    c = conn.cursor()
+    c.executescript("""
+        CREATE TABLE IF NOT EXISTS measurement_types (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT UNIQUE NOT NULL,
+            display_order INTEGER NOT NULL DEFAULT 0,
+            description TEXT
+        );
+        CREATE TABLE IF NOT EXISTS hba1c_reference (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            hba1c_pct REAL NOT NULL,
+            avg_glucose_mgdl INTEGER NOT NULL,
+            UNIQUE(hba1c_pct)
+        );
+        CREATE TABLE IF NOT EXISTS measurements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            date TEXT NOT NULL,
+            time TEXT NOT NULL,
+            type_id INTEGER NOT NULL,
+            glucose INTEGER NOT NULL,
+            notes TEXT,
+            hba1c_estimated REAL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            FOREIGN KEY (type_id) REFERENCES measurement_types(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_measurements_date ON measurements(date);
+        CREATE INDEX IF NOT EXISTS idx_measurements_type ON measurements(type_id);
+    """)
+    
+    types = [
+        (1, 'Jejum', 'Em jejum (mínimo 8h)'),
+        (2, '2 hr após café', '2 horas após café da manhã'),
+        (3, 'Almoço', 'Antes do almoço'),
+        (4, '2 hr após almoço', '2 horas após almoço'),
+        (5, 'Almoço (2hr após)', '2 horas após almoço (formato alternativo)'),
+        (6, 'Jantar', 'Antes do jantar'),
+        (7, '2 hr após jantar', '2 horas após jantar'),
+        (8, 'Ceia', 'Antes de dormir'),
+        (9, 'Madrugada', 'Durante a madrugada (3h-5h)'),
+        (10, 'Controlo', 'Medição de controlo genérica'),
+    ]
+    c.executemany("INSERT OR IGNORE INTO measurement_types (id, name, description) VALUES (?, ?, ?)", types)
+    
+    hba1c_data = [(4.0,68),(5.0,97),(5.5,111),(6.0,126),(6.5,140),(7.0,154),(7.5,169),(8.0,183),(8.5,197),(9.0,212),(9.5,226),(10.0,240),(10.5,255),(11.0,269),(12.0,298)]
+    c.executemany("INSERT OR IGNORE INTO hba1c_reference (hba1c_pct, avg_glucose_mgdl) VALUES (?, ?)", hba1c_data)
+    
+    conn.commit()
+    conn.close()
+
+def get_conn():
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 5000")
+    return conn
+
+def estimate_hba1c(glucose):
+    if glucose is None:
+        return None
+    return round(((glucose + 46.7) / 28.7) * 10) / 10
+
+# ===== DATA ACCESS =====
+def get_types():
+    conn = get_conn()
+    rows = conn.execute("SELECT id, name, display_order, description FROM measurement_types ORDER BY display_order").fetchall()
+    conn.close()
+    return [{"id": r[0], "name": r[1], "display_order": r[2], "description": r[3]} for r in rows]
+
+def get_measurements(filters=None):
+    filters = filters or {}
+    conn = get_conn()
+    try:
+        where = "WHERE 1=1"
+        params = []
+        if filters.get("from"):
+            where += " AND date >= ?"; params.append(filters["from"])
+        if filters.get("to"):
+            where += " AND date <= ?"; params.append(filters["to"])
+        if filters.get("type"):
+            t = conn.execute("SELECT id FROM measurement_types WHERE name = ?", (filters["type"],)).fetchone()
+            if t:
+                where += " AND type_id = ?"; params.append(t[0])
+        limit = max(1, min(int(filters.get("limit", 100)), 1000))
+        offset = max(0, int(filters.get("offset", 0)))
+        sort_direction = "ASC" if filters.get("sort") == "asc" else "DESC"
+        sort_field = filters.get("sort_by", "date")
+        if sort_field == "type":
+            order_by = f"mt.display_order {sort_direction}"
+        elif sort_field == "glucose":
+            order_by = f"m.glucose {sort_direction}"
+        else:
+            order_by = f"m.date {sort_direction}, m.time {sort_direction}"
+        q = f"""
+            SELECT m.id, m.date, m.time, m.glucose, m.notes, m.hba1c_estimated, m.created_at,
+                   mt.name as type, mt.display_order
+            FROM measurements m
+            JOIN measurement_types mt ON m.type_id = mt.id
+            {where}
+            ORDER BY {order_by}
+            LIMIT ? OFFSET ?
+        """
+        rows = conn.execute(q, params + [limit, offset]).fetchall()
+        total = conn.execute(f"SELECT COUNT(*) FROM measurements {where}", params).fetchone()[0]
+    finally:
+        conn.close()
+    return [{"id": r[0], "date": r[1], "time": r[2], "glucose": r[3], "notes": r[4],
+             "hba1c_estimated": r[5], "created_at": r[6], "type": r[7], "display_order": r[8]} for r in rows], total
+
+
+def _validate_measurement(data):
+    date_s = str(data.get("date", "")).strip()
+    time_s = str(data.get("time", "")).strip()
+    try:
+        datetime.strptime(date_s, "%Y-%m-%d")
+    except ValueError:
+        raise ValueError("Data inválida. Use o formato AAAA-MM-DD.")
+    time_fmt = "%H:%M" if len(time_s) == 5 else "%H:%M:%S" if len(time_s) == 8 else None
+    if time_fmt is None:
+        raise ValueError("Hora inválida. Use o formato HH:MM.")
+    try:
+        datetime.strptime(time_s, time_fmt)
+    except ValueError:
+        raise ValueError("Hora inválida. Use o formato HH:MM.")
+    try:
+        glucose = int(data.get("glucose"))
+    except (TypeError, ValueError):
+        raise ValueError("Glicemia deve ser um número inteiro.")
+    if not (GLUCOSE_MIN <= glucose <= GLUCOSE_MAX):
+        raise ValueError(f"Glicemia fora da faixa permitida ({GLUCOSE_MIN}-{GLUCOSE_MAX} mg/dL).")
+    if not str(data.get("type", "")).strip():
+        raise ValueError("Selecione o tipo de medição.")
+    return date_s, time_s, glucose
+
+
+def create_measurement(data):
+    date_s, time_s, glucose = _validate_measurement(data)
+    conn = get_conn()
+    try:
+        t = conn.execute("SELECT id FROM measurement_types WHERE name = ?", (data["type"],)).fetchone()
+        if not t:
+            raise ValueError(f"Tipo inválido: {data['type']}")
+        hba1c = estimate_hba1c(glucose)
+        c = conn.execute("""INSERT INTO measurements (date, time, type_id, glucose, notes, hba1c_estimated, created_at)
+                            VALUES (?, ?, ?, ?, ?, ?, datetime('now'))""",
+                         (date_s, time_s, t[0], glucose, data.get("notes", ""), hba1c))
+        conn.commit()
+        new_id = c.lastrowid
+    finally:
+        conn.close()
+    return {
+        **data,
+        "id": new_id,
+        "date": date_s,
+        "time": time_s,
+        "glucose": glucose,
+        "hba1c_estimated": hba1c,
+    }
+
+def update_measurement(id, data):
+    date_s, time_s, glucose = _validate_measurement(data)
+    conn = get_conn()
+    try:
+        type_row = conn.execute(
+            "SELECT id FROM measurement_types WHERE name = ?", (data["type"],)
+        ).fetchone()
+        if not type_row:
+            raise ValueError(f"Tipo inválido: {data['type']}")
+        hba1c = estimate_hba1c(glucose)
+        cursor = conn.execute(
+            """UPDATE measurements
+               SET date=?, time=?, type_id=?, glucose=?, notes=?, hba1c_estimated=?
+               WHERE id=?""",
+            (date_s, time_s, type_row[0], glucose, data.get("notes", ""), hba1c, id),
+        )
+        conn.commit()
+        if cursor.rowcount == 0:
+            raise ValueError("Medição não encontrada.")
+    finally:
+        conn.close()
+    return {
+        "id": id,
+        "date": date_s,
+        "time": time_s,
+        "type": data["type"],
+        "glucose": glucose,
+        "notes": data.get("notes", ""),
+        "hba1c_estimated": hba1c,
+    }
+
+
+def delete_measurement(id):
+    conn = get_conn()
+    try:
+        c = conn.execute("DELETE FROM measurements WHERE id = ?", (id,))
+        conn.commit()
+        return c.rowcount > 0
+    finally:
+        conn.close()
+
+
+# ===== BACKUP/RESTORE =====
+def _is_valid_db(path):
+    if not os.path.exists(path):
+        return False
+    try:
+        conn = sqlite3.connect(path)
+        try:
+            names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        finally:
+            conn.close()
+        return REQUIRED_TABLES.issubset(names)
+    except sqlite3.Error:
+        return False
+
+
+def _remove_db_sidecars():
+    for suffix in ("-wal", "-shm"):
+        p = DB_PATH + suffix
+        if os.path.exists(p):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+
+def create_backup():
+    if not os.path.exists(DB_PATH):
+        raise FileNotFoundError("Banco de dados não encontrado.")
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    backup_name = f"glucemia_backup_{timestamp}.db"
+    backup_path = os.path.join(BACKUP_DIR, backup_name)
+    src = sqlite3.connect(DB_PATH)
+    try:
+        dst = sqlite3.connect(backup_path)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+    finally:
+        src.close()
+
+    # Keep only the last MAX_BACKUPS backups
+    backups = sorted(Path(BACKUP_DIR).glob("glucemia_backup_*.db"))
+    for old_backup in backups[:-MAX_BACKUPS]:
+        try:
+            old_backup.unlink()
+        except OSError:
+            pass
+
+    return backup_path
+
+
+def list_backups():
+    result = []
+    for b in sorted(Path(BACKUP_DIR).glob("glucemia_backup_*.db"), reverse=True):
+        st = b.stat()
+        result.append({"name": b.name, "path": str(b), "size": st.st_size,
+                       "mtime": datetime.fromtimestamp(st.st_mtime)})
+    return result
+
+
+def _replace_db_from(src_path):
+    if not _is_valid_db(src_path):
+        raise ValueError("Arquivo inválido: não é um backup do Sugar Control.")
+    # Safety backup of the current database before overwriting it
+    if os.path.exists(DB_PATH):
+        create_backup()
+    _remove_db_sidecars()
+    shutil.copy2(src_path, DB_PATH)
+
+
+def restore_backup(backup_path):
+    if not os.path.exists(backup_path):
+        raise FileNotFoundError(f"Backup não encontrado: {backup_path}")
+    _replace_db_from(backup_path)
+    return True
+
+
+def export_backup(backup_path, dest_path):
+    if not os.path.exists(backup_path):
+        raise FileNotFoundError(f"Backup não encontrado: {backup_path}")
+    parent = os.path.dirname(os.path.abspath(dest_path))
+    if parent and not os.path.exists(parent):
+        os.makedirs(parent, exist_ok=True)
+    shutil.copy2(backup_path, dest_path)
+    return dest_path
+
+
+def import_backup(src_path):
+    if not os.path.exists(src_path):
+        raise FileNotFoundError(f"Arquivo não encontrado: {src_path}")
+    _replace_db_from(src_path)
+    return True
+
+
+def get_backup_dir():
+    return BACKUP_DIR
+
+
+def get_db_path():
+    return DB_PATH
+
+def generate_simple_pdf(dest_path, title, summary, measurements):
+    import unicodedata
+
+    def pdf_text(value):
+        text = unicodedata.normalize("NFKD", str(value)).encode("ascii", "ignore").decode("ascii")
+        return text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+    lines = [
+        title,
+        f"Medições: {summary.get('total', 0)}",
+        f"Média: {summary.get('avg_glucose', 0)} mg/dL",
+        f"HbA1c estimada: {summary.get('hba1c_estimated') or '—'}%",
+        f"Percentual no alvo: {summary.get('pct_in_target', 0)}%",
+        "",
+    ]
+    for row in measurements:
+        note = row.get("notes") or ""
+        comment = "Observacao registrada: " + note if note else ""
+        lines.append(
+            f"{row['date']} {row['time'][:5]} - {row['type']} - "
+            f"{row['glucose']} mg/dL{(' - ' + comment) if comment else ''}"
+        )
+        if row["glucose"] < 70:
+            lines.append("Comentario: valor abaixo de 70; verificar possivel hipoglicemia.")
+        elif row["glucose"] > 250:
+            lines.append("Comentario: valor elevado; acompanhar orientacao medica.")
+
+    content = []
+    y = 760
+    content.append("BT /F1 16 Tf 50 800 Td (Sugar Control) Tj ET")
+    content.append(f"BT /F1 12 Tf 50 {y} Td ({pdf_text(title)}) Tj ET")
+    y -= 22
+    content.append(f"BT /F1 10 Tf 50 {y} Td ({pdf_text('Resumo')}) Tj ET")
+    y -= 18
+    for line in lines[1:]:
+        if y < 50:
+            break
+        content.append(f"BT /F1 9 Tf 50 {y} Td ({pdf_text(line)}) Tj ET")
+        y -= 14
+
+    stream = ("\n".join(content) + "\n").encode("ascii")
+    objects = [
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n",
+        "4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+        f"5 0 obj\n<< /Length {len(stream)} >>\nstream\n",
+        stream.decode("ascii") + "endstream\nendobj\n",
+    ]
+    pdf = "%PDF-1.4\n"
+    offsets = [0]
+    for obj in objects:
+        offsets.append(len(pdf.encode("ascii")))
+        pdf += obj
+    xref = len(pdf.encode("ascii"))
+    pdf += f"xref\n0 {len(objects) + 1}\n"
+    pdf += "0000000000 65535 f \n"
+    for offset in offsets[1:]:
+        pdf += f"{offset:010d} 00000 n \n"
+    pdf += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+    with open(dest_path, "wb") as f:
+        f.write(pdf.encode("ascii"))
+    return dest_path
+
+
+def get_db_size():
+    if os.path.exists(DB_PATH):
+        return os.path.getsize(DB_PATH)
+    return 0
+
+
+def get_measurements_count():
+    conn = get_conn()
+    count = conn.execute("SELECT COUNT(*) FROM measurements").fetchone()[0]
+    conn.close()
+    return count
+
+
+def _json_values(raw):
+    try:
+        return sorted(json.loads(raw)) if raw else []
+    except (TypeError, ValueError):
+        return []
+
+
+def get_summary(filters=None):
+    filters = filters or {}
+    conn = get_conn()
+    try:
+        where = "WHERE 1=1"
+        params = []
+        if filters.get("from"):
+            where += " AND date >= ?"; params.append(filters["from"])
+        if filters.get("to"):
+            where += " AND date <= ?"; params.append(filters["to"])
+
+        general = conn.execute(f"""
+            SELECT COUNT(*) as total, AVG(glucose) as avg_glucose,
+                   MIN(glucose) as min_glucose, MAX(glucose) as max_glucose,
+                   MAX(date) as last_date
+            FROM measurements {where}
+        """, params).fetchone()
+
+        by_type = conn.execute(f"""
+            SELECT mt.name as type, COUNT(*) as count, AVG(glucose) as avg_glucose,
+                   MIN(glucose) as min_glucose, MAX(glucose) as max_glucose
+            FROM measurements m
+            JOIN measurement_types mt ON m.type_id = mt.id
+            {where}
+            GROUP BY mt.id, mt.name, mt.display_order
+            ORDER BY mt.display_order
+        """, params).fetchall()
+
+        last = conn.execute(f"""
+            SELECT m.glucose, m.date, m.time, mt.name as type
+            FROM measurements m
+            JOIN measurement_types mt ON m.type_id = mt.id
+            {where}
+            ORDER BY m.date DESC, m.time DESC LIMIT 1
+        """, params).fetchone()
+
+        avg_glucose = general[1] or 0
+        hba1c = estimate_hba1c(avg_glucose) if avg_glucose else None
+        is_diabetic = bool(hba1c is not None and hba1c >= 6.5)
+
+        target_min = 80 if is_diabetic else 70
+        target_max = 140 if is_diabetic else 100
+        target_expr = ("glucose BETWEEN ? AND ?" if is_diabetic
+                       else "(mt.name = 'Jejum' AND glucose BETWEEN 70 AND 100) OR (mt.name != 'Jejum' AND glucose < 140)")
+        in_target_q = f"""
+            SELECT COUNT(*) FROM measurements m
+            JOIN measurement_types mt ON m.type_id = mt.id
+            {where} AND ({target_expr})
+        """
+        in_target_params = params + ([target_min, target_max] if is_diabetic else [])
+        in_target = conn.execute(in_target_q, in_target_params).fetchone()[0]
+
+        alerts = {"hipo_alerta": 0, "hiper_alerta": 0, "grave": 0, "gravissimo": 0}
+        if is_diabetic:
+            alert_row = conn.execute(f"""
+                SELECT SUM(CASE WHEN glucose < 80 THEN 1 ELSE 0 END),
+                       SUM(CASE WHEN glucose > 180 AND glucose <= 250 THEN 1 ELSE 0 END),
+                       SUM(CASE WHEN glucose > 250 AND glucose <= 300 THEN 1 ELSE 0 END),
+                       SUM(CASE WHEN glucose > 300 THEN 1 ELSE 0 END)
+                FROM measurements {where}
+            """, params).fetchone()
+            alerts = {"hipo_alerta": alert_row[0] or 0, "hiper_alerta": alert_row[1] or 0,
+                      "grave": alert_row[2] or 0, "gravissimo": alert_row[3] or 0}
+
+        trends = conn.execute(f"""
+            SELECT date as period, AVG(glucose) as avg_glucose, COUNT(*) as count
+            FROM measurements {where}
+            GROUP BY date ORDER BY date
+        """, params).fetchall()
+
+        dist = conn.execute(f"""
+            SELECT CASE
+                WHEN glucose < 70 THEN '<70'
+                WHEN glucose BETWEEN 70 AND 100 THEN '70-100'
+                WHEN glucose BETWEEN 101 AND 140 THEN '101-140'
+                WHEN glucose BETWEEN 141 AND 180 THEN '141-180'
+                WHEN glucose BETWEEN 181 AND 250 THEN '181-250'
+                ELSE '>250'
+            END as range, COUNT(*) as count
+            FROM measurements {where}
+            GROUP BY range ORDER BY
+                CASE range WHEN '<70' THEN 1 WHEN '70-100' THEN 2 WHEN '101-140' THEN 3
+                WHEN '141-180' THEN 4 WHEN '181-250' THEN 5 ELSE 6 END
+        """, params).fetchall()
+
+        by_type_chart = conn.execute(f"""
+            SELECT mt.name as type, json_group_array(glucose) as glucose_values, COUNT(*) as count,
+                   AVG(glucose) as avg_glucose, MIN(glucose) as min_glucose, MAX(glucose) as max_glucose
+            FROM measurements m JOIN measurement_types mt ON m.type_id = mt.id
+            {where} GROUP BY mt.id, mt.name, mt.display_order ORDER BY mt.display_order
+        """, params).fetchall()
+    finally:
+        conn.close()
+
+    return {
+        "total": general[0], "avg_glucose": round(avg_glucose, 1),
+        "min_glucose": general[2], "max_glucose": general[3],
+        "hba1c_estimated": hba1c, "is_diabetic": is_diabetic,
+        "pct_in_target": round(in_target / general[0] * 100) if general[0] else 0,
+        "alerts": alerts, "last_measurement": last,
+        "by_type": [{"type": r[0], "count": r[1], "avg_glucose": round(r[2], 1), "min_glucose": r[3], "max_glucose": r[4]} for r in by_type],
+        "trends": [{"period": r[0], "avg_glucose": round(r[1], 1), "count": r[2]} for r in trends],
+        "distribution": [{"range": r[0], "count": r[1]} for r in dist],
+        "by_type_chart": [{"type": r[0], "values": _json_values(r[1]), "count": r[2],
+                           "avg_glucose": round(r[3], 1), "min_glucose": r[4], "max_glucose": r[5]} for r in by_type_chart],
+    }
+
+# ===== EXCEL IMPORT =====
+def _excel_to_date(value):
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, (int, float)):
+        return (datetime(1899, 12, 30) + timedelta(days=float(value))).date().isoformat()
+    if isinstance(value, str) and value.strip():
+        s = value.strip()
+        for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d"):
+            try:
+                return datetime.strptime(s, fmt).date().isoformat()
+            except ValueError:
+                continue
+    raise ValueError(f"Data inválida: {value!r}")
+
+
+def _excel_to_time(value):
+    if isinstance(value, datetime):
+        return value.strftime("%H:%M")
+    if isinstance(value, time):
+        return value.strftime("%H:%M")
+    if isinstance(value, (int, float)):
+        total = round((float(value) % 1) * 86400)
+        h, rem = divmod(total, 3600)
+        return f"{h:02d}:{rem // 60:02d}"
+    if isinstance(value, str) and value.strip():
+        s = value.strip()
+        for fmt in ("%H:%M", "%H:%M:%S", "%H.%M", "%H:%M:%S.%f"):
+            try:
+                return datetime.strptime(s, fmt).strftime("%H:%M")
+            except ValueError:
+                continue
+    raise ValueError(f"Hora inválida: {value!r}")
+
+
+def import_from_excel(path):
+    try:
+        import openpyxl
+    except ImportError as ex:
+        raise RuntimeError("Biblioteca openpyxl não instalada (pip install openpyxl).") from ex
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"Arquivo não encontrado: {path}")
+
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    try:
+        ws = wb["Medicoes"] if "Medicoes" in wb.sheetnames else wb[wb.sheetnames[0]]
+        rows = list(ws.iter_rows(values_only=True))
+    finally:
+        wb.close()
+    if not rows:
+        return {"imported": 0, "skipped": 0, "unknown_types": []}
+
+    header = [str(c).strip().lower() if c is not None else "" for c in rows[0]]
+
+    def col(*names, default):
+        for i, h in enumerate(header):
+            if h in names:
+                return i
+        return default
+
+    date_i = col("data", "date", default=1)
+    time_i = col("hora", "time", default=2)
+    type_i = col("medicao", "medição", "medição", "tipo", "type", default=3)
+    glucose_i = col("glicemia", "glicose", "glucose", default=4)
+    notes_i = col("obs", "observacao", "observação", "observacoes", "observações", "notes", default=5)
+
+    conn = get_conn()
+    imported = skipped = 0
+    unknown = set()
+    try:
+        type_map = {r[1]: r[0] for r in conn.execute("SELECT id, name FROM measurement_types").fetchall()}
+        for row in rows[1:]:
+            if not row:
+                continue
+
+            def cell(i):
+                return row[i] if i is not None and i < len(row) else None
+
+            date_raw = cell(date_i)
+            glucose_raw = cell(glucose_i)
+            if date_raw in (None, "") or glucose_raw in (None, ""):
+                skipped += 1
+                continue
+            try:
+                date_s = _excel_to_date(date_raw)
+                time_s = _excel_to_time(cell(time_i))
+                glucose = int(float(glucose_raw))
+            except (ValueError, TypeError):
+                skipped += 1
+                continue
+            if not (GLUCOSE_MIN <= glucose <= GLUCOSE_MAX):
+                skipped += 1
+                continue
+
+            type_name = str(cell(type_i)).strip() if cell(type_i) is not None else ""
+            type_id = type_map.get(type_name)
+            if type_id is None:
+                unknown.add(type_name or "(vazio)")
+                skipped += 1
+                continue
+
+            exists = conn.execute(
+                "SELECT 1 FROM measurements WHERE date = ? AND time = ? AND type_id = ? AND glucose = ? LIMIT 1",
+                (date_s, time_s, type_id, glucose),
+            ).fetchone()
+            if exists:
+                skipped += 1
+                continue
+
+            conn.execute(
+                "INSERT INTO measurements (date, time, type_id, glucose, notes, hba1c_estimated, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, datetime('now'))",
+                (date_s, time_s, type_id, glucose, str(cell(notes_i) or ""), estimate_hba1c(glucose)),
+            )
+            imported += 1
+        conn.commit()
+    finally:
+        conn.close()
+    return {"imported": imported, "skipped": skipped, "unknown_types": sorted(unknown)}
+
+
+# ===== UI =====
+class SugarControlApp:
+    def __init__(self, page: ft.Page):
+        self.page = page
+        self.page.title = "Sugar Control"
+        self.page.theme_mode = ft.ThemeMode.LIGHT
+        self.page.window.width = 1300
+        self.page.window.height = 850
+        self.page.padding = 0
+        
+        self.types = get_types()
+        self.current_filters = {"from": None, "to": None}
+        self.summary = None
+        self.measurements = []
+        self.show_form = False
+        self.tab_index = 0
+        self.sort_by = "date"
+        self.sort_direction = "desc"
+        self._pending_report_period = None
+        self._pending_export_path = None
+        self.save_picker = ft.FilePicker(on_result=self._on_save_result)
+        self.open_picker = ft.FilePicker(on_result=self._on_open_result)
+        self.excel_picker = ft.FilePicker(on_result=self._on_excel_result)
+        self.page.services.append(self.save_picker)
+        self.page.services.append(self.open_picker)
+        self.page.services.append(self.excel_picker)
+
+        self.build_ui()
+        self.update_backup_menu()
+        self.load_data()
+    
+    def build_ui(self):
+        # Header
+        self.backup_menu = ft.PopupMenuButton(
+            icon=ft.Icons.BACKUP,
+            tooltip="Backup / Restauração",
+            items=[
+                ft.PopupMenuItem(content="Criar Backup Agora", icon=ft.Icons.BACKUP, on_click=lambda e: self.create_backup()),
+                ft.PopupMenuItem(content="Restaurar Backup...", icon=ft.Icons.RESTORE, on_click=lambda e: self.show_restore_dialog()),
+                ft.PopupMenuItem(content="Exportar Backup...", icon=ft.Icons.DOWNLOAD, on_click=lambda e: self.export_backup()),
+                ft.PopupMenuItem(content="Importar Backup...", icon=ft.Icons.UPLOAD, on_click=lambda e: self.import_backup()),
+                ft.PopupMenuItem(content="Importar do Excel (.xlsm)...", icon=ft.Icons.TABLE_VIEW, on_click=lambda e: self.import_excel()),
+                ft.PopupMenuItem(content="Emitir Relatório PDF...", icon=ft.Icons.PICTURE_AS_PDF, on_click=lambda e: self.show_report_dialog()),
+                ft.PopupMenuItem(content="Emitir Relatório PDF...", icon=ft.Icons.PICTURE_AS_PDF, on_click=lambda e: self.show_report_dialog()),
+                ft.PopupMenuItem(content="Abrir Pasta de Backups", icon=ft.Icons.FOLDER_OPEN, on_click=lambda e: self.open_backup_folder()),
+                ft.PopupMenuItem(content="Configurar Pasta de Backup...", icon=ft.Icons.SETTINGS, on_click=lambda e: self.show_backup_folder_dialog()),
+                ft.PopupMenuItem(),  # divider
+                ft.PopupMenuItem(content=f"Banco: {get_db_size() // 1024} KB | Medições: {get_measurements_count()}", icon=ft.Icons.INFO),
+            ]
+        )
+        
+        self.header = ft.Container(
+            content=ft.Row([
+                ft.Text("Sugar Control", size=24, weight=ft.FontWeight.BOLD, color=ft.Colors.BLUE_800),
+                ft.Container(expand=True),
+                self.build_date_picker(),
+                self.backup_menu,
+                ft.FilledButton(
+                    "+ Nova Medição", icon=ft.Icons.ADD, bgcolor=ft.Colors.BLUE_600, color=ft.Colors.WHITE,
+                    on_click=lambda e: self.toggle_form()
+                ),
+            ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+            padding=ft.Padding(20, 15, 20, 15),
+            bgcolor=ft.Colors.WHITE,
+            border=ft.Border(bottom=ft.BorderSide(1, ft.Colors.GREY_300)),
+        )
+        
+        # Form (initially hidden)
+        self.form_container = ft.Container(
+            content=self.build_form(), visible=False, animate_opacity=300, animate_offset=300,
+            offset=ft.Offset(0, -0.1)  # slight slide down
+        )
+        
+        # Tab navigation
+        self.tab_defs = [
+            ("Visão Geral", ft.Icons.DASHBOARD),
+            ("Tendências", ft.Icons.SHOW_CHART),
+            ("Distribuição", ft.Icons.BAR_CHART),
+            ("Por Tipo", ft.Icons.PIE_CHART),
+        ]
+        self.tab_bar = ft.Row(spacing=5, scroll=ft.ScrollMode.AUTO)
+        self.overview_container = self.build_overview()
+        self.tab_content = ft.Container(content=self.overview_container, expand=True)
+        self._render_tab_bar()
+        
+        self.page.add(
+            ft.Column([
+                self.header,
+                self.form_container,
+                ft.Divider(height=1),
+                ft.Container(
+                    content=ft.Column([self.tab_bar, self.tab_content], expand=True),
+                    expand=True, padding=20,
+                )
+            ], expand=True)
+        )
+    
+    def build_date_picker(self):
+        self.date_from = ft.TextField(label="De", width=120, value="", 
+                                       on_change=lambda e: self.on_date_change(), dense=True)
+        self.date_to = ft.TextField(label="Até", width=120, value="", 
+                                     on_change=lambda e: self.on_date_change(), dense=True)
+        
+        presets = ft.Row([
+            ft.TextButton("7d", on_click=lambda e: self.set_preset(7)),
+            ft.TextButton("30d", on_click=lambda e: self.set_preset(30)),
+            ft.TextButton("90d", on_click=lambda e: self.set_preset(90)),
+            ft.TextButton("Mês", on_click=lambda e: self.set_preset_month()),
+        ], spacing=5)
+        
+        return ft.Column([
+            ft.Row([self.date_from, self.date_to], spacing=10),
+            presets,
+        ], spacing=5, tight=True)
+    
+    def build_form(self):
+        self.form_date = ft.TextField(label="Data", value=date.today().isoformat(), width=150)
+        self.form_time = ft.TextField(label="Hora", value=datetime.now().strftime("%H:%M"), width=120)
+        self.form_type = ft.Dropdown(
+            label="Tipo", width=200,
+            options=[ft.DropdownOption(key=t["name"], text=t["name"]) for t in self.types],
+            value=self.types[0]["name"]
+        )
+        self.form_glucose = ft.TextField(label="Glicemia (mg/dL)", width=150, 
+                                          input_filter=ft.NumbersOnlyInputFilter())
+        self.form_notes = ft.TextField(label="Observações", multiline=True, min_lines=2, max_lines=3, expand=True)
+        
+        return ft.Card(
+            content=ft.Container(
+                content=ft.Column([
+                    ft.Row([
+                        ft.Text("Nova Medição", size=18, weight=ft.FontWeight.BOLD),
+                        ft.Container(expand=True),
+                        ft.IconButton(icon=ft.Icons.CLOSE, on_click=lambda e: self.toggle_form()),
+                    ]),
+                    ft.Divider(),
+                    ft.Row([self.form_date, self.form_time], spacing=10),
+                    ft.Row([self.form_type], spacing=10),
+                    ft.Row([self.form_glucose], spacing=10),
+                    ft.Row([self.form_notes], spacing=10),
+                    ft.Row([
+                        ft.Container(expand=True),
+                        ft.FilledButton("Salvar", icon=ft.Icons.SAVE, 
+                                          on_click=self.save_measurement, bgcolor=ft.Colors.BLUE_600, color=ft.Colors.WHITE),
+                    ], alignment=ft.MainAxisAlignment.END),
+                ], spacing=10, tight=True),
+                padding=20,
+            ), elevation=4
+        )
+    
+    def build_overview(self):
+        self.summary_cards = ft.Row(spacing=15, wrap=True)
+        self.measurements_list = ft.ListView(expand=True, spacing=8, padding=10)
+        self.sort_dropdown = ft.Dropdown(
+            label="Ordenar por",
+            value="date_desc",
+            width=190,
+            options=[
+                ft.DropdownOption(key="date_desc", text="Data mais recente"),
+                ft.DropdownOption(key="date_asc", text="Data mais antiga"),
+                ft.DropdownOption(key="type_asc", text="Tipo A → Z"),
+                ft.DropdownOption(key="glucose_desc", text="Maior glicemia"),
+                ft.DropdownOption(key="glucose_asc", text="Menor glicemia"),
+            ],
+            on_change=lambda e: self.on_sort_change(e.control.value),
+        )
+        return ft.Column([
+            self.summary_cards,
+            ft.Divider(),
+            ft.Row([
+                ft.Text("Medições", size=16, weight=ft.FontWeight.BOLD),
+                self.sort_dropdown,
+            ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+            self.measurements_list,
+        ], expand=True)
+    
+    def _toast(self, text, color):
+        self.page.show_dialog(ft.SnackBar(ft.Text(text), bgcolor=color))
+
+    def _render_tab_bar(self):
+        controls = []
+        for i, (label, icon) in enumerate(self.tab_defs):
+            if i == self.tab_index:
+                controls.append(ft.FilledButton(
+                    label, icon=icon, bgcolor=ft.Colors.BLUE_600, color=ft.Colors.WHITE,
+                    on_click=lambda e, idx=i: self._select_tab(idx),
+                ))
+            else:
+                controls.append(ft.TextButton(
+                    label, icon=icon,
+                    on_click=lambda e, idx=i: self._select_tab(idx),
+                ))
+        self.tab_bar.controls = controls
+
+    def _select_tab(self, idx):
+        self.tab_index = idx
+        self._render_tab_bar()
+        self._refresh_tab_content()
+        self.tab_bar.update()
+        self.tab_content.update()
+
+    def _refresh_tab_content(self):
+        if self.tab_index == 1:
+            self.tab_content.content = self.build_trends_chart()
+        elif self.tab_index == 2:
+            self.tab_content.content = self.build_distribution_chart()
+        elif self.tab_index == 3:
+            self.tab_content.content = self.build_by_type_chart()
+        else:
+            self.tab_content.content = self.overview_container
+
+    def build_trends_chart(self):
+        if not self.summary: return ft.Text("Sem dados")
+        data = self.summary.get("trends", [])
+        if not data: return ft.Text("Sem dados para tendências")
+
+        max_v = max(d["avg_glucose"] for d in data) or 1
+        columns = []
+        for d in data:
+            h = max(4, int(d["avg_glucose"] / max_v * 220))
+            columns.append(ft.Column([
+                ft.Text(f'{d["avg_glucose"]:.0f}', size=9, color=ft.Colors.GREY_700),
+                ft.Container(width=22, height=h, bgcolor=ft.Colors.BLUE_500, border_radius=3),
+                ft.Text(str(d["period"])[-5:], size=8, color=ft.Colors.GREY_600),
+            ], height=300, alignment=ft.MainAxisAlignment.END,
+                horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=4))
+
+        return ft.Container(
+            content=ft.Row(columns, spacing=8, scroll=ft.ScrollMode.AUTO,
+                           alignment=ft.MainAxisAlignment.START,
+                           vertical_alignment=ft.CrossAxisAlignment.END),
+            height=340, padding=10,
+        )
+
+    def build_distribution_chart(self):
+        if not self.summary: return ft.Text("Sem dados")
+        data = self.summary.get("distribution", [])
+        if not data: return ft.Text("Sem dados")
+
+        colors = {"<70": ft.Colors.RED, "70-100": ft.Colors.GREEN, "101-140": ft.Colors.YELLOW,
+                  "141-180": ft.Colors.ORANGE, "181-250": ft.Colors.RED_400, ">250": ft.Colors.RED_900}
+        max_c = max(d["count"] for d in data) or 1
+        rows = []
+        for d in data:
+            w = max(4, int(d["count"] / max_c * 420))
+            rows.append(ft.Row([
+                ft.Text(d["range"], width=80, size=12, weight=ft.FontWeight.BOLD),
+                ft.Container(width=w, height=24, bgcolor=colors.get(d["range"], ft.Colors.GREY), border_radius=4),
+                ft.Text(str(d["count"]), size=12, color=ft.Colors.GREY_700),
+            ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER))
+
+        return ft.Container(
+            content=ft.Column(rows, spacing=10, scroll=ft.ScrollMode.AUTO),
+            height=340, padding=10,
+        )
+
+    def build_by_type_chart(self):
+        if not self.summary: return ft.Text("Sem dados")
+        data = self.summary.get("by_type_chart", [])
+        if not data: return ft.Text("Sem dados")
+
+        colors = ["#2563eb", "#4f46e5", "#16a34a", "#059669", "#059669", "#ca8a04", "#ea580c", "#9333ea", "#6b7280", "#475569"]
+        max_v = max(d["avg_glucose"] for d in data) or 1
+        rows = []
+        for i, d in enumerate(data):
+            w = max(4, int(d["avg_glucose"] / max_v * 420))
+            rows.append(ft.Row([
+                ft.Text(d["type"], width=150, size=12, weight=ft.FontWeight.BOLD),
+                ft.Container(width=w, height=24, bgcolor=colors[i % len(colors)], border_radius=4),
+                ft.Text(f'{d["avg_glucose"]:.0f} mg/dL', size=12, color=ft.Colors.GREY_700),
+            ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER))
+
+        return ft.Container(
+            content=ft.Column(rows, spacing=10, scroll=ft.ScrollMode.AUTO),
+            height=340, padding=10,
+        )
+    
+    def load_data(self):
+        self.summary = get_summary(self.current_filters)
+        self.measurements, _ = get_measurements({
+            **self.current_filters,
+            "limit": 1000,
+            "sort": self.sort_direction,
+            "sort_by": self.sort_by,
+        })
+        self.refresh_ui()
+    
+    def refresh_ui(self):
+        if not self.summary: return
+        s = self.summary
+        
+        # Summary cards
+        cards = [
+            self.metric_card("Total", str(s["total"])),
+            self.metric_card("Média", f'{s["avg_glucose"]} mg/dL'),
+            self.metric_card("HbA1c", f'{s["hba1c_estimated"]}%' if s["hba1c_estimated"] else "—", 
+                            subtitle=f"{'Diabético' if s['is_diabetic'] else 'Normal'}" if s["hba1c_estimated"] else None),
+            self.metric_card("% no Alvo", f'{s["pct_in_target"]}%'),
+        ]
+        if s["is_diabetic"]:
+            alerts = s["alerts"]
+            cards.append(self.metric_card("Alertas", f'⚠️ {alerts["hipo_alerta"]} | ⬆️ {alerts["hiper_alerta"]} | 🔴 {alerts["grave"]} | 💀 {alerts["gravissimo"]}'))
+        
+        self.summary_cards.controls = [self.card(c) for c in cards]
+        
+        # Measurements list
+        self.measurements_list.controls = [self.measurement_card(m) for m in self.measurements]
+        
+        # Refresh content of the currently visible tab
+        self._refresh_tab_content()
+
+        self.update_backup_menu()
+        self.page.update()
+    
+    def metric_card(self, title, value, subtitle=None):
+        return {"title": title, "value": value, "subtitle": subtitle}
+    
+    def card(self, data):
+        return ft.Card(
+            content=ft.Container(
+                content=ft.Column([
+                    ft.Text(data["title"], size=12, color=ft.Colors.GREY_600),
+                    ft.Text(data["value"], size=24, weight=ft.FontWeight.BOLD),
+                    ft.Text(data["subtitle"], size=11, color=ft.Colors.GREY_500) if data.get("subtitle") else ft.Container(),
+                ], spacing=4, tight=True),
+                padding=20, width=280,
+            ), elevation=2
+        )
+    
+    def measurement_card(self, m):
+        color = (ft.Colors.RED if m["glucose"] < 80 else ft.Colors.GREEN if m["glucose"] <= 100 
+                 else ft.Colors.YELLOW if m["glucose"] <= 140 else ft.Colors.ORANGE if m["glucose"] <= 180 
+                 else ft.Colors.RED_400 if m["glucose"] <= 250 else ft.Colors.RED_900)
+        return ft.Card(
+            content=ft.Container(
+                content=ft.Row([
+                    ft.Container(
+                        content=ft.Text(m["type"], size=11, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE),
+                        bgcolor=ft.Colors.BLUE_600, padding=ft.Padding(8, 4, 8, 4), border_radius=12,
+                    ),
+                    ft.Column([
+                        ft.Text(f'{m["date"]} {m["time"][:5]}', size=14, weight=ft.FontWeight.BOLD),
+                        ft.Text(f'HbA1c est: {m["hba1c_estimated"]}%', size=11, color=ft.Colors.GREY_600),
+                    ], spacing=2, expand=True),
+                    ft.Column([
+                        ft.Text(f'{m["glucose"]} mg/dL', size=20, weight=ft.FontWeight.BOLD, color=color),
+                        ft.Text(self.glucose_label(m["glucose"]), size=10, color=color),
+                    ], alignment=ft.CrossAxisAlignment.END, horizontal_alignment=ft.CrossAxisAlignment.END),
+                    ft.Row([
+                        ft.IconButton(
+                            icon=ft.Icons.EDIT,
+                            icon_color=ft.Colors.BLUE_600,
+                            on_click=lambda e, item=m: self.edit_measurement(item),
+                            tooltip="Editar",
+                        ),
+                        ft.IconButton(
+                            icon=ft.Icons.DELETE,
+                            icon_color=ft.Colors.RED_400,
+                            on_click=lambda e, id=m["id"]: self.delete_m(id),
+                            tooltip="Excluir",
+                        ),
+                    ], spacing=2),
+                ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+                padding=15,
+            )
+        )
+    
+    def glucose_label(self, g):
+        if g < 80: return "Hipoglicemia"
+        if g <= 100: return "Normal"
+        if g <= 140: return "OK pós-prandial"
+        if g <= 180: return "Elevado"
+        if g <= 250: return "Muito elevado"
+        if g <= 300: return "Grave"
+        return "Gravíssimo"
+    
+    # Events
+    def on_sort_change(self, value):
+        if value == "date_desc":
+            self.sort_by, self.sort_direction = "date", "desc"
+        elif value == "date_asc":
+            self.sort_by, self.sort_direction = "date", "asc"
+        elif value == "type_asc":
+            self.sort_by, self.sort_direction = "type", "asc"
+        elif value == "glucose_desc":
+            self.sort_by, self.sort_direction = "glucose", "desc"
+        else:
+            self.sort_by, self.sort_direction = "glucose", "asc"
+        self.load_data()
+
+    def on_date_change(self):
+        self.current_filters["from"] = self.date_from.value or None
+        self.current_filters["to"] = self.date_to.value or None
+        self.load_data()
+    
+    def set_preset(self, days):
+        today = date.today()
+        self.date_from.value = (today - timedelta(days=days)).isoformat()
+        self.date_to.value = today.isoformat()
+        self.on_date_change()
+    
+    def set_preset_month(self):
+        today = date.today()
+        self.date_from.value = date(today.year, today.month, 1).isoformat()
+        self.date_to.value = today.isoformat()
+        self.on_date_change()
+    
+    def toggle_form(self):
+        self.show_form = not self.show_form
+        self.form_container.visible = self.show_form
+        self.form_container.offset = ft.Offset(0, 0) if self.show_form else ft.Offset(0, -0.1)
+        self.form_container.opacity = 1 if self.show_form else 0
+        self.form_container.update()
+    
+    def save_measurement(self, e):
+        try:
+            data = {
+                "date": self.form_date.value,
+                "time": self.form_time.value,
+                "type": self.form_type.value,
+                "glucose": self.form_glucose.value,
+                "notes": self.form_notes.value or "",
+            }
+            create_measurement(data)
+            self.form_date.value = date.today().isoformat()
+            self.form_time.value = datetime.now().strftime("%H:%M")
+            self.form_glucose.value = ""
+            self.form_notes.value = ""
+            self.toggle_form()
+            self.load_data()
+            self._toast("Medição salva!", ft.Colors.GREEN)
+        except Exception as ex:
+            self._toast(f"Erro: {ex}", ft.Colors.RED)
+
+    def edit_measurement(self, measurement):
+        date_field = ft.TextField(label="Data", value=measurement["date"], width=150)
+        time_field = ft.TextField(label="Hora", value=measurement["time"][:5], width=120)
+        type_field = ft.Dropdown(
+            label="Tipo",
+            value=measurement["type"],
+            width=220,
+            options=[ft.DropdownOption(key=t["name"], text=t["name"]) for t in self.types],
+        )
+        glucose_field = ft.TextField(
+            label="Glicemia (mg/dL)",
+            value=str(measurement["glucose"]),
+            width=150,
+        )
+        notes_field = ft.TextField(
+            label="Observações",
+            value=measurement.get("notes", ""),
+            multiline=True,
+            min_lines=2,
+            max_lines=4,
+            width=420,
+        )
+
+        def close_dialog(_e):
+            self.page.pop_dialog()
+
+        def save_edit(_e):
+            try:
+                update_measurement(measurement["id"], {
+                    "date": date_field.value,
+                    "time": time_field.value,
+                    "type": type_field.value,
+                    "glucose": glucose_field.value,
+                    "notes": notes_field.value or "",
+                })
+                self.page.pop_dialog()
+                self.load_data()
+                self._toast("Medição atualizada!", ft.Colors.GREEN)
+            except Exception as ex:
+                self._toast(f"Erro: {ex}", ft.Colors.RED)
+
+        dlg = ft.AlertDialog(
+            title=ft.Text("Editar medição"),
+            content=ft.Column([
+                ft.Row([date_field, time_field], spacing=10),
+                type_field,
+                glucose_field,
+                notes_field,
+            ], tight=True, spacing=10),
+            actions=[
+                ft.TextButton("Cancelar", on_click=close_dialog),
+                ft.FilledButton("Salvar", on_click=save_edit),
+            ],
+        )
+        self.page.show_dialog(dlg)
+    
+    def delete_m(self, id):
+        if delete_measurement(id):
+            self.load_data()
+            self._toast("Excluído", ft.Colors.ORANGE)
+
+    # ===== BACKUP EVENTS =====
+    def create_backup(self, e=None):
+        try:
+            backup_path = create_backup()
+            self.update_backup_menu()
+            self._toast(f"Backup criado: {os.path.basename(backup_path)}", ft.Colors.GREEN)
+        except Exception as ex:
+            self._toast(f"Erro ao criar backup: {ex}", ft.Colors.RED)
+
+    def update_backup_menu(self):
+        backups = list_backups()
+        items = [
+            ft.PopupMenuItem(content="Criar Backup Agora", icon=ft.Icons.BACKUP, on_click=lambda e: self.create_backup()),
+            ft.PopupMenuItem(content="Restaurar Backup...", icon=ft.Icons.RESTORE, on_click=lambda e: self.show_restore_dialog()),
+            ft.PopupMenuItem(content="Exportar Backup...", icon=ft.Icons.DOWNLOAD, on_click=lambda e: self.export_backup()),
+            ft.PopupMenuItem(content="Importar Backup...", icon=ft.Icons.UPLOAD, on_click=lambda e: self.import_backup()),
+            ft.PopupMenuItem(content="Importar do Excel (.xlsm)...", icon=ft.Icons.TABLE_VIEW, on_click=lambda e: self.import_excel()),
+            ft.PopupMenuItem(content="Abrir Pasta de Backups", icon=ft.Icons.FOLDER_OPEN, on_click=lambda e: self.open_backup_folder()),
+            ft.PopupMenuItem(content="Configurar Pasta de Backup...", icon=ft.Icons.SETTINGS, on_click=lambda e: self.show_backup_folder_dialog()),
+            ft.PopupMenuItem(),
+        ]
+        if backups:
+            items.append(ft.PopupMenuItem(content="Backups Recentes:", icon=ft.Icons.HISTORY, disabled=True))
+            for b in backups[:5]:
+                items.append(ft.PopupMenuItem(
+                    content=f"{b['name']} ({b['size'] // 1024} KB) - {b['mtime'].strftime('%d/%m/%Y %H:%M')}",
+                    on_click=lambda e, p=b['path']: self.confirm_restore(p)
+                ))
+        items.append(ft.PopupMenuItem())
+        items.append(ft.PopupMenuItem(content=f"Banco: {get_db_size() // 1024} KB | Medições: {get_measurements_count()}", icon=ft.Icons.INFO, disabled=True))
+        self.backup_menu.items = items
+        self.backup_menu.update()
+
+    def show_restore_dialog(self, e=None):
+        backups = list_backups()
+        if not backups:
+            self._toast("Nenhum backup disponível", ft.Colors.ORANGE)
+            return
+
+        def on_restore(e, backup_path):
+            self.page.pop_dialog()
+            self.confirm_restore(backup_path)
+
+        def close_dlg(e):
+            self.page.pop_dialog()
+
+        content = ft.Column([
+            ft.Text("Selecione o backup para restaurar:", size=14),
+            ft.ListView(
+                controls=[
+                    ft.ListTile(
+                        title=ft.Text(b["name"]),
+                        subtitle=ft.Text(f"{b['size'] // 1024} KB - {b['mtime'].strftime('%d/%m/%Y %H:%M')}"),
+                        on_click=lambda e, p=b["path"]: on_restore(e, p),
+                        trailing=ft.Icon(ft.Icons.RESTORE),
+                    ) for b in backups
+                ],
+                height=300,
+                spacing=5,
+            ),
+        ], tight=True, spacing=10)
+
+        dlg = ft.AlertDialog(
+            title=ft.Text("Restaurar Backup"),
+            content=content,
+            actions=[ft.TextButton("Cancelar", on_click=close_dlg)],
+            actions_alignment=ft.MainAxisAlignment.END,
+        )
+        self.page.show_dialog(dlg)
+
+    def confirm_restore(self, backup_path):
+        def do_restore(e):
+            self.page.pop_dialog()
+            try:
+                restore_backup(backup_path)
+                self.load_data()
+                self.update_backup_menu()
+                self._toast("Backup restaurado com sucesso!", ft.Colors.GREEN)
+            except Exception as ex:
+                self._toast(f"Erro ao restaurar: {ex}", ft.Colors.RED)
+
+        def cancel(e):
+            self.page.pop_dialog()
+
+        dlg = ft.AlertDialog(
+            title=ft.Text("Confirmar Restauração"),
+            content=ft.Text("Isso substituirá todos os dados atuais. Tem certeza?"),
+            actions=[ft.TextButton("Cancelar", on_click=cancel), ft.FilledButton("Restaurar", on_click=do_restore, bgcolor=ft.Colors.RED)],
+            actions_alignment=ft.MainAxisAlignment.END,
+        )
+        self.page.show_dialog(dlg)
+
+    def export_backup(self, e=None):
+        backups = list_backups()
+        if not backups:
+            self._toast("Nenhum backup para exportar", ft.Colors.ORANGE)
+            return
+
+        def on_export(e, backup_path):
+            self.page.pop_dialog()
+            self._pending_export_path = backup_path
+            self.save_picker.save_file(
+                file_name=os.path.basename(backup_path),
+                allowed_extensions=["db"],
+                dialog_title="Exportar Backup",
+            )
+
+        def close_dlg(e):
+            self.page.pop_dialog()
+
+        content = ft.Column([
+            ft.Text("Selecione o backup para exportar:", size=14),
+            ft.ListView(
+                controls=[
+                    ft.ListTile(
+                        title=ft.Text(b["name"]),
+                        subtitle=ft.Text(f"{b['size'] // 1024} KB - {b['mtime'].strftime('%d/%m/%Y %H:%M')}"),
+                        on_click=lambda e, p=b["path"]: on_export(e, p),
+                        trailing=ft.Icon(ft.Icons.DOWNLOAD),
+                    ) for b in backups
+                ],
+                height=300,
+                spacing=5,
+            ),
+        ], tight=True, spacing=10)
+
+        dlg = ft.AlertDialog(
+            title=ft.Text("Exportar Backup"),
+            content=content,
+            actions=[ft.TextButton("Cancelar", on_click=close_dlg)],
+            actions_alignment=ft.MainAxisAlignment.END,
+        )
+        self.page.show_dialog(dlg)
+
+    def do_export(self, src_path, dest_path):
+        try:
+            export_backup(src_path, dest_path)
+            self._toast(f"Backup exportado para: {dest_path}", ft.Colors.GREEN)
+        except Exception as ex:
+            self._toast(f"Erro ao exportar: {ex}", ft.Colors.RED)
+
+    def import_backup(self, e=None):
+        self.open_picker.pick_files(
+            allowed_extensions=["db"],
+            dialog_title="Importar Backup",
+            allow_multiple=False,
+        )
+
+    def _on_save_result(self, e):
+        if self._pending_report_period and e.path:
+            period = self._pending_report_period
+            self._pending_report_period = None
+            self.generate_report(e.path, period)
+            return
+        src_path, self._pending_export_path = self._pending_export_path, None
+        if e.path and src_path:
+            self.do_export(src_path, e.path)
+
+    def _on_open_result(self, e):
+        if e.files:
+            self.do_import(e.files[0].path)
+
+    def import_excel(self, e=None):
+        self.excel_picker.pick_files(
+            allowed_extensions=["xlsm", "xlsx", "xls"],
+            dialog_title="Importar do Excel",
+            allow_multiple=False,
+        )
+
+    def _on_excel_result(self, e):
+        if e.files:
+            self.do_excel_import(e.files[0].path)
+
+    def do_excel_import(self, src_path):
+        try:
+            result = import_from_excel(src_path)
+            self.load_data()
+            self.update_backup_menu()
+            msg = f'Importados {result["imported"]} registros'
+            if result["skipped"]:
+                msg += f', {result["skipped"]} ignorados'
+            if result["unknown_types"]:
+                msg += f' (tipos desconhecidos: {", ".join(result["unknown_types"])})'
+            self._toast(msg, ft.Colors.GREEN)
+        except Exception as ex:
+            self._toast(f"Erro ao importar Excel: {ex}", ft.Colors.RED)
+
+    def do_import(self, src_path):
+        try:
+            import_backup(src_path)
+            self.load_data()
+            self.update_backup_menu()
+            self._toast("Backup importado com sucesso!", ft.Colors.GREEN)
+        except Exception as ex:
+            self._toast(f"Erro ao importar: {ex}", ft.Colors.RED)
+
+    def show_report_dialog(self, e=None):
+        def choose(period):
+            self.page.pop_dialog()
+            self._pending_report_period = period
+            today = date.today()
+            if period == "week":
+                name = f"Sugar-Control-semana-{today.isoformat()}.pdf"
+            else:
+                name = f"Sugar-Control-mes-{today.strftime('%Y-%m')}.pdf"
+            self.save_picker.save_file(
+                file_name=name,
+                allowed_extensions=["pdf"],
+                dialog_title="Salvar relatório PDF",
+            )
+
+        dlg = ft.AlertDialog(
+            title=ft.Text("Emitir relatório PDF"),
+            content=ft.Text("Selecione o período do relatório."),
+            actions=[
+                ft.TextButton("Semana", on_click=lambda _e: choose("week")),
+                ft.TextButton("Mês", on_click=lambda _e: choose("month")),
+                ft.TextButton("Cancelar", on_click=lambda _e: self.page.pop_dialog()),
+            ],
+        )
+        self.page.show_dialog(dlg)
+
+    def generate_report(self, dest_path, period):
+        today = date.today()
+        if period == "week":
+            start = today - timedelta(days=today.weekday())
+            title = f"Relatorio semanal - {start.isoformat()} a {today.isoformat()}"
+        else:
+            start = date(today.year, today.month, 1)
+            title = f"Relatorio mensal - {today.strftime('%m/%Y')}"
+        filters = {"from": start.isoformat(), "to": today.isoformat(), "limit": 1000}
+        rows, _ = get_measurements({**filters, "sort": "asc", "sort_by": "date"})
+        summary = get_summary({"from": start.isoformat(), "to": today.isoformat()})
+        try:
+            generate_simple_pdf(dest_path, title, summary, rows)
+            self._toast(f"Relatório PDF criado: {dest_path}", ft.Colors.GREEN)
+        except Exception as ex:
+            self._toast(f"Erro ao gerar PDF: {ex}", ft.Colors.RED)
+
+    def open_backup_folder(self, e=None):
+        try:
+            if hasattr(os, "startfile"):
+                os.startfile(BACKUP_DIR)  # type: ignore[attr-defined]
+            else:
+                import subprocess
+                subprocess.run(["explorer", BACKUP_DIR], check=False)
+        except Exception:
+            pass
+
+    def show_backup_folder_dialog(self, e=None):
+        field = ft.TextField(
+            label="Pasta de backup",
+            value=get_backup_dir(),
+            expand=True,
+        )
+
+        def close_dialog(_e):
+            self.page.pop_dialog()
+
+        def save_folder(_e):
+            try:
+                set_backup_dir(field.value)
+                self.update_backup_menu()
+                self.page.pop_dialog()
+                self._toast("Pasta de backup atualizada", ft.Colors.GREEN)
+            except Exception as ex:
+                self._toast(str(ex), ft.Colors.RED)
+
+        dlg = ft.AlertDialog(
+            title=ft.Text("Configurar backup automático"),
+            content=field,
+            actions=[
+                ft.TextButton("Cancelar", on_click=close_dialog),
+                ft.FilledButton("Salvar", on_click=save_folder),
+            ],
+        )
+        self.page.show_dialog(dlg)
+
+
+def main(page: ft.Page):
+    init_db()
+    app = SugarControlApp(page)
+    def on_close(_e):
+        try:
+            create_backup()
+        except Exception as ex:
+            print(f"Falha no backup automático: {ex}")
+    page.on_close = on_close
+
+
+def _run_cli_import():
+    if len(sys.argv) < 3 or sys.argv[1] != "--import-excel":
+        return False
+    init_db()
+    try:
+        result = import_from_excel(sys.argv[2])
+        result["ok"] = True
+    except Exception as ex:
+        result = {"ok": False, "error": str(ex)}
+    out = sys.argv[3] if len(sys.argv) >= 4 else os.path.join(DB_DIR, "last_import.json")
+    try:
+        with open(out, "w", encoding="utf-8") as f:
+            json.dump(result, f, ensure_ascii=False)
+    except OSError:
+        pass
+    return True
+
+
+if __name__ == "__main__":
+    if not _run_cli_import():
+        ft.run(main)

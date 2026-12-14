@@ -1,0 +1,62 @@
+@echo off
+setlocal
+REM Build script for Sugar Control (Python/Flet)
+REM Produces the onefile exe (via flet pack, which bundles flet-desktop)
+REM and the NSIS installer.
+
+set PROJECT_DIR=%~dp0
+set DIST_DIR=%PROJECT_DIR%\dist
+set APP_EXE=Sugar Control.exe
+
+cd /d "%PROJECT_DIR%"
+
+echo ==========================================
+echo Building Sugar Control v1.0.0
+echo ==========================================
+
+REM Ensure the flet CLI (installed under the user site Scripts) is reachable
+where flet >nul 2>nul
+if errorlevel 1 (
+    set "PATH=%APPDATA%\Python\Python314\Scripts;%PATH%"
+)
+
+echo.
+echo [1/3] Packaging executable with flet pack...
+flet pack sugar_control_flet.py -n "Sugar Control" -i icon.ico --product-name "Sugar Control" --product-version "1.0.0" --company-name "CASR-Solutions" --copyright "Copyright (c) 2026 CASR-Solutions" -y
+if errorlevel 1 (
+    echo ERROR: flet pack failed
+    exit /b 1
+)
+
+if not exist "%DIST_DIR%\%APP_EXE%" (
+    echo ERROR: "%DIST_DIR%\%APP_EXE%" not found
+    exit /b 1
+)
+
+REM The NSIS script reads the exe from the project root
+copy /y "%DIST_DIR%\%APP_EXE%" "%PROJECT_DIR%\%APP_EXE%" >nul
+
+echo.
+echo [2/3] Building NSIS installer...
+where makensis >nul 2>nul
+if errorlevel 1 (
+    echo WARNING: NSIS (makensis) not found in PATH
+    echo Install NSIS from https://nsis.sourceforge.io/Download
+    goto :done
+)
+
+makensis sugar_control_installer.nsi
+if errorlevel 1 (
+    echo ERROR: NSIS build failed
+    exit /b 1
+)
+
+:done
+echo.
+echo ==========================================
+echo Build complete!
+echo ==========================================
+echo Executable: %PROJECT_DIR%\%APP_EXE%
+echo Installer:  %PROJECT_DIR%\Sugar Control Setup 1.0.0.exe
+echo ==========================================
+endlocal
