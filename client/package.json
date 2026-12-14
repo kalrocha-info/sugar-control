@@ -55,18 +55,12 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
+      "!electron/data/**/*",
       "!electron/dist/scripts/**/*",
       "!electron/dist/db/init.js",
       "!electron/dist/db/seed.js"
     ],
     "extraResources": [
-      {
-        "from": "electron/data",
-        "to": "data",
-        "filter": [
-          "**/*"
-        ]
-      },
       {
         "from": "../server/dist",
         "to": "server/dist",

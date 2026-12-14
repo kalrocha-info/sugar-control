@@ -38,9 +38,10 @@ copy /y "%DIST_DIR%\%APP_EXE%" "%PROJECT_DIR%\%APP_EXE%" >nul
 
 echo.
 echo [2/3] Building NSIS installer...
+if exist "%ProgramFiles(x86)%\NSIS\makensis.exe" set "PATH=%ProgramFiles(x86)%\NSIS;%PATH%"
 where makensis >nul 2>nul
 if errorlevel 1 (
-    echo WARNING: NSIS (makensis) not found in PATH
+    echo WARNING: NSIS compiler missing from PATH
     echo Install NSIS from https://nsis.sourceforge.io/Download
     goto :done
 )
