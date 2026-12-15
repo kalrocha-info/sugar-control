@@ -1,27 +1,14 @@
-import XLSX from 'xlsx';
+import { execFile } from 'node:child_process';
 import { join } from 'path';
 import { fileURLToPath } from 'url';
+import { promisify } from 'node:util';
 import { getDb } from '../db/index.js';
 
+const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = join(__filename, '..');
 
 const EXCEL_PATH = join(__dirname, '..', '..', '..', '00_MEDICAO-GLICEMIA.xlsm');
-
-function excelSerialToDate(serial: number): string {
-  const utcDays = Math.floor(serial - 25569);
-  const date = new Date(utcDays * 86400 * 1000);
-  return date.toISOString().split('T')[0];
-}
-
-function excelSerialToTime(serial: number): string {
-  const fraction = serial - Math.floor(serial);
-  const totalSeconds = Math.round(fraction * 86400);
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
-  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
-}
 
 function estimateHbA1c(glucose: number): number {
   return Math.round(((glucose + 46.7) / 28.7) * 10) / 10;
@@ -31,11 +18,26 @@ async function main() {
   const db = await getDb();
 
   console.log('Lendo arquivo Excel:', EXCEL_PATH);
-  const wb = XLSX.readFile(EXCEL_PATH);
-  const ws = wb.Sheets['Medicoes'];
-  const data = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+  const parserPath = join(__dirname, 'read_excel_for_import.py');
+  const { stdout } = await execFileAsync(
+    process.env.SUGAR_CONTROL_PYTHON || 'python',
+    [parserPath, EXCEL_PATH],
+    { maxBuffer: 16 * 1024 * 1024 }
+  );
+  const parsed = JSON.parse(stdout) as {
+    rows: Array<{
+      date: string;
+      time: string;
+      type: string;
+      glucose: number | string;
+      notes: string;
+    }>;
+  };
+  if (!Array.isArray(parsed.rows)) {
+    throw new Error('O importador Excel retornou dados inválidos.');
+  }
 
-  console.log(`Encontradas ${data.length - 1} linhas de dados`);
+  console.log(`Encontradas ${parsed.rows.length} linhas de dados`);
 
   const types = await db.all('SELECT id, name FROM measurement_types') as { id: number; name: string }[];
   const typeMap = new Map(types.map(t => [t.name, t.id]));
@@ -43,32 +45,35 @@ async function main() {
   let imported = 0;
   let skipped = 0;
 
-  for (let i = 1; i < data.length; i++) {
-    const row = data[i] as any[];
-    if (!row || row.length < 5) continue;
-
-    const [id, dateSerial, timeSerial, typeName, glucose, notes] = row;
-
-    if (!dateSerial || !glucose) {
+  for (const [index, row] of parsed.rows.entries()) {
+    const glucose = Math.round(Number(row.glucose));
+    if (!row.date || !row.time || !row.type || !Number.isFinite(glucose) || glucose < 20 || glucose > 600) {
       skipped++;
       continue;
     }
 
-    const typeId = typeMap.get(String(typeName).trim());
+    const typeId = typeMap.get(row.type);
     if (!typeId) {
-      console.warn(`Tipo desconhecido: "${typeName}" - linha ${i + 1}`);
+      console.warn(`Tipo desconhecido: "${row.type}" - linha ${index + 2}`);
       skipped++;
       continue;
     }
 
-    const date = excelSerialToDate(Number(dateSerial));
-    const time = excelSerialToTime(Number(timeSerial));
-    const hba1c = estimateHbA1c(Number(glucose));
+    const exists = await db.get(
+      'SELECT 1 FROM measurements WHERE date = ? AND time = ? AND type_id = ? AND glucose = ? LIMIT 1',
+      row.date, row.time, typeId, glucose
+    );
+    if (exists) {
+      skipped++;
+      continue;
+    }
+
+    const hba1c = estimateHbA1c(glucose);
 
     await db.run(
       `INSERT INTO measurements (date, time, type_id, glucose, notes, hba1c_estimated, created_at)
        VALUES (?, ?, ?, ?, ?, ?, datetime('now'))`,
-      date, time, typeId, Number(glucose), String(notes || ''), hba1c
+      row.date, row.time, typeId, glucose, row.notes, hba1c
     );
     imported++;
   }

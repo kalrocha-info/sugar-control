@@ -1,13 +1,55 @@
-const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+interface ElectronApiResponse {
+  ok: boolean;
+  status: number;
+  data: unknown;
+}
 
-async function fetchJson<T>(endpoint: string, options?: RequestInit): Promise<T> {
+declare global {
+  interface Window {
+    electronAPI?: {
+      apiRequest: (
+        endpoint: string,
+        options?: { method?: string; body?: string }
+      ) => Promise<ElectronApiResponse>;
+    };
+  }
+}
+
+const API_BASE = import.meta.env.VITE_API_BASE || 'http://127.0.0.1:3001/api';
+
+function responseError(data: unknown, status: number): string {
+  if (
+    typeof data === 'object' &&
+    data !== null &&
+    'error' in data &&
+    typeof data.error === 'string'
+  ) {
+    return data.error;
+  }
+  return `HTTP ${status}`;
+}
+
+export async function fetchJson<T>(endpoint: string, options?: RequestInit): Promise<T> {
+  if (typeof window !== 'undefined' && window.electronAPI) {
+    const body = options?.body;
+    if (body !== undefined && typeof body !== 'string') {
+      throw new Error('O corpo da requisição não pode ser serializado para a API Electron.');
+    }
+    const result = await window.electronAPI.apiRequest(endpoint, {
+      method: options?.method,
+      body,
+    });
+    if (!result.ok) throw new Error(responseError(result.data, result.status));
+    return result.data as T;
+  }
+
   const res = await fetch(`${API_BASE}${endpoint}`, {
     headers: { 'Content-Type': 'application/json', ...options?.headers },
     ...options,
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ error: 'Erro desconhecido' }));
-    throw new Error(err.error || `HTTP ${res.status}`);
+    const errorData: unknown = await res.json().catch(() => null);
+    throw new Error(responseError(errorData, res.status));
   }
   return res.json();
 }
@@ -44,7 +86,14 @@ export interface DashboardSummary {
   min_glucose: number;
   max_glucose: number;
   hba1c_estimated: number | null;
+  is_diabetic: boolean;
   pct_in_target: number;
+  alerts: {
+    hipo_alerta: number;
+    hiper_alerta: number;
+    grave: number;
+    gravissimo: number;
+  };
   last_measurement: Measurement | null;
   by_type: Array<{
     type: string;

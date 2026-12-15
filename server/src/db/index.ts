@@ -84,6 +84,11 @@ export async function initSchema() {
 
 export async function closeDb(): Promise<void> {
   if (dbInstance) {
+    try {
+      await dbInstance.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } catch {
+      // Ignore checkpoint failure if DB is closing or read-only
+    }
     await dbInstance.close();
     dbInstance = null;
   }
@@ -104,9 +109,46 @@ export async function exportDatabase(destination: string): Promise<string> {
   return backupDatabase(destination);
 }
 
+async function assertValidSugarControlDb(source: string): Promise<void> {
+  let candidate: Database | null = null;
+  try {
+    candidate = await open({
+      filename: source,
+      driver: sqlite3.Database,
+      mode: sqlite3.OPEN_READONLY,
+    });
+    const rows = await candidate.all<{ name: string }[]>(
+      "SELECT name FROM sqlite_master WHERE type = 'table'"
+    );
+    const tables = new Set(rows.map((row) => row.name));
+    if (!tables.has('measurements') || !tables.has('measurement_types')) {
+      throw new Error('Arquivo inválido: não é um banco de dados do Sugar Control.');
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('Arquivo inválido:')) {
+      throw err;
+    }
+    throw new Error('Arquivo inválido: não foi possível abrir como banco SQLite.');
+  } finally {
+    if (candidate) {
+      await candidate.close().catch(() => undefined);
+    }
+  }
+}
+
 export async function importDatabase(source: string): Promise<void> {
   const fs = await import('node:fs/promises');
+  const path = await import('node:path');
   await fs.access(source);
+  await assertValidSugarControlDb(source);
+
+  const dbExists = await fs.access(dbPath).then(() => true).catch(() => false);
+  if (dbExists) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const safetyPath = path.join(path.dirname(dbPath), 'backups', `glucemia_pre_import_${stamp}.db`);
+    await backupDatabase(safetyPath);
+  }
+
   await closeDb();
   await fs.rm(`${dbPath}-wal`, { force: true });
   await fs.rm(`${dbPath}-shm`, { force: true });

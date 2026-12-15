@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "test": "npm run lint && npm run build && npm run build:server",
+    "test": "npm run lint && node --test test/*.test.cjs && npm run build && npm run build:server",
     "build:server": "npm --prefix ../server run build",
     "lint": "oxlint",
     "preview": "vite preview",
@@ -65,14 +65,17 @@
         "from": "../server/dist",
         "to": "server/dist",
         "filter": [
-          "**/*"
+          "**/*",
+          "!scripts/**"
         ]
       },
       {
         "from": "../server/node_modules",
         "to": "server/node_modules",
         "filter": [
-          "**/*"
+          "**/*",
+          "!xlsx/**",
+          "!xlsx"
         ]
       },
       {
@@ -91,5 +94,8 @@
       "createStartMenuShortcut": true,
       "include": "installer.nsh"
     }
+  },
+  "overrides": {
+    "tar": "^8.1.8"
   }
 }

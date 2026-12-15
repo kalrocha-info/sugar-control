@@ -1,12 +1,34 @@
 import express, { Request, Response, NextFunction } from 'express';
-import cors from 'cors';
+import { timingSafeEqual } from 'node:crypto';
 import { getDb, initSchema } from './db/index.js';
 import { z } from 'zod';
 import { resolve } from 'path';
 import { fileURLToPath } from 'url';
 
 const app = express();
-app.use(cors());
+const apiToken = process.env.SUGAR_CONTROL_API_TOKEN ?? '';
+
+app.use((req: Request, res: Response, next: NextFunction) => {
+  if (!['127.0.0.1', 'localhost'].includes(req.hostname.toLowerCase())) {
+    return res.status(403).json({ error: 'Host não permitido' });
+  }
+  if (req.path === '/health') return next();
+  if (!apiToken) {
+    return res.status(503).json({ error: 'Token da API não configurado' });
+  }
+
+  const authorization = req.get('authorization') ?? '';
+  const suppliedToken = Buffer.from(authorization.replace(/^Bearer\s+/i, ''));
+  const expectedToken = Buffer.from(apiToken);
+  if (
+    !authorization.toLowerCase().startsWith('bearer ') ||
+    suppliedToken.length !== expectedToken.length ||
+    !timingSafeEqual(suppliedToken, expectedToken)
+  ) {
+    return res.status(401).json({ error: 'Não autorizado' });
+  }
+  next();
+});
 app.use(express.json());
 
 const estimateHbA1c = (glucose: number): number =>
@@ -17,23 +39,63 @@ async function getTypeId(db: any, name: string): Promise<number | null> {
   return row?.id ?? null;
 }
 
+function isValidIsoDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [year, month, day] = value.split('-').map(Number);
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return (
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() === month - 1 &&
+    dt.getUTCDate() === day
+  );
+}
+
+function isValidTime(value: string): boolean {
+  const match = /^(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value);
+  if (!match) return false;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  const s = match[3] ? Number(match[3]) : 0;
+  return h >= 0 && h <= 23 && m >= 0 && m <= 59 && s >= 0 && s <= 59;
+}
+
+const isoDateSchema = z.string().refine(isValidIsoDate, { message: 'Data inválida (use AAAA-MM-DD)' });
+const timeSchema = z.string().refine(isValidTime, { message: 'Hora inválida (use HH:MM)' });
+const idParamSchema = z.coerce.number().int().positive();
+
 const measurementCreateSchema = z.object({
-  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  time: z.string().regex(/^\d{2}:\d{2}(:\d{2})?$/),
+  date: isoDateSchema,
+  time: timeSchema,
   type: z.string().min(1),
   glucose: z.number().int().min(20).max(600),
   notes: z.string().optional(),
 });
 
-const measurementQuerySchema = z.object({
-  from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-  to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+const dateRangeQuerySchema = z.object({
+  from: isoDateSchema.optional(),
+  to: isoDateSchema.optional(),
+});
+
+const trendsQuerySchema = dateRangeQuerySchema.extend({
+  interval: z.enum(['hour', 'day', 'week', 'month', 'year']).default('day'),
+});
+
+const measurementQuerySchema = dateRangeQuerySchema.extend({
   type: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(1000).default(100),
   offset: z.coerce.number().int().min(0).default(0),
   sort: z.enum(['asc', 'desc']).default('desc'),
   sort_by: z.enum(['date', 'type', 'glucose']).default('date'),
 });
+
+function buildDateWhere(from?: string, to?: string, alias = ''): { where: string; params: string[] } {
+  const col = alias ? `${alias}.date` : 'date';
+  let where = 'WHERE 1=1';
+  const params: string[] = [];
+  if (from) { where += ` AND ${col} >= ?`; params.push(from); }
+  if (to) { where += ` AND ${col} <= ?`; params.push(to); }
+  return { where, params };
+}
 
 const asyncHandler = (fn: (req: Request, res: Response, next: NextFunction) => Promise<any>) =>
   (req: Request, res: Response, next: NextFunction) =>
@@ -96,6 +158,10 @@ app.post('/api/measurements', asyncHandler(async (req: Request, res: Response) =
 }));
 
 app.put('/api/measurements/:id', asyncHandler(async (req: Request, res: Response) => {
+  const idParsed = idParamSchema.safeParse(req.params.id);
+  if (!idParsed.success) {
+    return res.status(400).json({ error: 'ID inválido' });
+  }
   const parsed = measurementCreateSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({ error: 'Dados inválidos', details: parsed.error.flatten() });
@@ -110,10 +176,10 @@ app.put('/api/measurements/:id', asyncHandler(async (req: Request, res: Response
     `UPDATE measurements
      SET date = ?, time = ?, type_id = ?, glucose = ?, notes = ?, hba1c_estimated = ?
      WHERE id = ?`,
-    date, time, typeId, glucose, notes ?? '', hba1c, req.params.id
+    date, time, typeId, glucose, notes ?? '', hba1c, idParsed.data
   );
   if (result.changes === 0) return res.status(404).json({ error: 'Não encontrado' });
-  res.json({ id: Number(req.params.id), date, time, type, glucose, notes: notes ?? '', hba1c_estimated: hba1c });
+  res.json({ id: idParsed.data, date, time, type, glucose, notes: notes ?? '', hba1c_estimated: hba1c });
 }));
 
 app.get('/api/measurements', asyncHandler(async (req: Request, res: Response) => {
@@ -157,6 +223,10 @@ app.get('/api/measurements', asyncHandler(async (req: Request, res: Response) =>
 }));
 
 app.get('/api/measurements/:id', asyncHandler(async (req: Request, res: Response) => {
+  const idParsed = idParamSchema.safeParse(req.params.id);
+  if (!idParsed.success) {
+    return res.status(400).json({ error: 'ID inválido' });
+  }
   const db = await getDb();
   const row = await db.get(`
     SELECT m.id, m.date, m.time, m.glucose, m.notes, m.hba1c_estimated, m.created_at,
@@ -164,26 +234,31 @@ app.get('/api/measurements/:id', asyncHandler(async (req: Request, res: Response
     FROM measurements m
     JOIN measurement_types mt ON m.type_id = mt.id
     WHERE m.id = ?
-  `, req.params.id);
+  `, idParsed.data);
   if (!row) return res.status(404).json({ error: 'Não encontrado' });
   res.json(row);
 }));
 
 app.delete('/api/measurements/:id', asyncHandler(async (req: Request, res: Response) => {
+  const idParsed = idParamSchema.safeParse(req.params.id);
+  if (!idParsed.success) {
+    return res.status(400).json({ error: 'ID inválido' });
+  }
   const db = await getDb();
-  const result = await db.run('DELETE FROM measurements WHERE id = ?', req.params.id);
+  const result = await db.run('DELETE FROM measurements WHERE id = ?', idParsed.data);
   if (result.changes === 0) return res.status(404).json({ error: 'Não encontrado' });
   res.json({ ok: true });
 }));
 
 app.get('/api/dashboard/summary', asyncHandler(async (req: Request, res: Response) => {
-  const { from, to } = req.query;
+  const parsed = dateRangeQuerySchema.safeParse(req.query);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Query inválida', details: parsed.error.flatten() });
+  }
+  const { from, to } = parsed.data;
   const db = await getDb();
-
-  let where = 'WHERE 1=1';
-  const params: any[] = [];
-  if (from) { where += ' AND date >= ?'; params.push(from); }
-  if (to) { where += ' AND date <= ?'; params.push(to); }
+  const { where, params } = buildDateWhere(from, to);
+  const { where: whereM, params: paramsM } = buildDateWhere(from, to, 'm');
 
   const general = await db.get(`
     SELECT COUNT(*) as total, AVG(glucose) as avg_glucose,
@@ -197,19 +272,19 @@ app.get('/api/dashboard/summary', asyncHandler(async (req: Request, res: Respons
            MIN(glucose) as min_glucose, MAX(glucose) as max_glucose
     FROM measurements m
     JOIN measurement_types mt ON m.type_id = mt.id
-    ${where}
+    ${whereM}
     GROUP BY mt.id, mt.name, mt.display_order
     ORDER BY mt.display_order
-  `, ...params);
+  `, ...paramsM);
 
   const lastMeasurement = await db.get(`
     SELECT m.glucose, m.date, m.time, mt.name as type
     FROM measurements m
     JOIN measurement_types mt ON m.type_id = mt.id
-    ${where}
+    ${whereM}
     ORDER BY m.date DESC, m.time DESC
     LIMIT 1
-  `, ...params);
+  `, ...paramsM);
 
   const avgGlucose = general?.avg_glucose ?? 0;
   const hba1cEstimated = avgGlucose > 0 ? estimateHbA1c(avgGlucose) : null;
@@ -218,29 +293,28 @@ app.get('/api/dashboard/summary', asyncHandler(async (req: Request, res: Respons
   const isDiabetic = hba1cEstimated !== null && hba1cEstimated >= 6.5;
 
   // Dynamic target ranges based on profile
-  const targetMin = isDiabetic ? 80 : 70;
-  const targetMax = isDiabetic ? 140 : 100; // fasting target for non-diabetic
-  const alertThreshold = isDiabetic ? 180 : 140;
+  const targetMin = 80;
+  const targetMax = 140;
 
-  // In-target count (simplified: all measurements between targetMin and targetMax for diabetic, or fasting 70-100 / post-prandial <140 for non-diabetic)
-  const inTarget = await db.get(`
-    SELECT COUNT(*) as c FROM measurements m
-    JOIN measurement_types mt ON m.type_id = mt.id
-    ${where}
-    AND (
-      ${isDiabetic 
-        ? `glucose BETWEEN ${targetMin} AND ${targetMax}` 
-        : `(mt.name = 'Jejum' AND glucose BETWEEN 70 AND 100) OR (mt.name != 'Jejum' AND glucose < 140)`
-      }
-    )
-  `, ...params);
+  const inTarget = isDiabetic
+    ? await db.get(`
+        SELECT COUNT(*) as c FROM measurements m
+        ${whereM}
+        AND m.glucose BETWEEN ? AND ?
+      `, ...paramsM, targetMin, targetMax)
+    : await db.get(`
+        SELECT COUNT(*) as c FROM measurements m
+        JOIN measurement_types mt ON m.type_id = mt.id
+        ${whereM}
+        AND ((mt.name = 'Jejum' AND m.glucose BETWEEN 70 AND 100) OR (mt.name != 'Jejum' AND m.glucose < 140))
+      `, ...paramsM);
 
-  // Alert counts (only for diabetic profile)
+  // Alert counts (only for diabetic profile; hypoglycemia aligned to < 70 mg/dL)
   let alerts = { hipo_alerta: 0, hiper_alerta: 0, grave: 0, gravissimo: 0 };
   if (isDiabetic) {
     const alertData = await db.get(`
       SELECT
-        SUM(CASE WHEN glucose < 80 THEN 1 ELSE 0 END) as hipo_alerta,
+        SUM(CASE WHEN glucose < 70 THEN 1 ELSE 0 END) as hipo_alerta,
         SUM(CASE WHEN glucose > 180 AND glucose <= 250 THEN 1 ELSE 0 END) as hiper_alerta,
         SUM(CASE WHEN glucose > 250 AND glucose <= 300 THEN 1 ELSE 0 END) as grave,
         SUM(CASE WHEN glucose > 300 THEN 1 ELSE 0 END) as gravissimo
@@ -276,13 +350,13 @@ app.get('/api/dashboard/summary', asyncHandler(async (req: Request, res: Respons
 }));
 
 app.get('/api/dashboard/trends', asyncHandler(async (req: Request, res: Response) => {
-  const { from, to, interval = 'day' } = req.query;
+  const parsed = trendsQuerySchema.safeParse(req.query);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Query inválida', details: parsed.error.flatten() });
+  }
+  const { from, to, interval } = parsed.data;
   const db = await getDb();
-
-  let where = 'WHERE 1=1';
-  const params: any[] = [];
-  if (from) { where += ' AND date >= ?'; params.push(from); }
-  if (to) { where += ' AND date <= ?'; params.push(to); }
+  const { where, params } = buildDateWhere(from, to);
 
   let dateFormat = "date";
   if (interval === 'hour') dateFormat = "date || ' ' || substr(time,1,2) || ':00'";
@@ -304,13 +378,13 @@ app.get('/api/dashboard/trends', asyncHandler(async (req: Request, res: Response
 }));
 
 app.get('/api/dashboard/distribution', asyncHandler(async (req: Request, res: Response) => {
-  const { from, to } = req.query;
+  const parsed = dateRangeQuerySchema.safeParse(req.query);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Query inválida', details: parsed.error.flatten() });
+  }
+  const { from, to } = parsed.data;
   const db = await getDb();
-
-  let where = 'WHERE 1=1';
-  const params: any[] = [];
-  if (from) { where += ' AND date >= ?'; params.push(from); }
-  if (to) { where += ' AND date <= ?'; params.push(to); }
+  const { where, params } = buildDateWhere(from, to);
 
   const rows = await db.all(`
     SELECT
@@ -341,13 +415,13 @@ app.get('/api/dashboard/distribution', asyncHandler(async (req: Request, res: Re
 }));
 
 app.get('/api/dashboard/by-type', asyncHandler(async (req: Request, res: Response) => {
-  const { from, to } = req.query;
+  const parsed = dateRangeQuerySchema.safeParse(req.query);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Query inválida', details: parsed.error.flatten() });
+  }
+  const { from, to } = parsed.data;
   const db = await getDb();
-
-  let where = 'WHERE 1=1';
-  const params: any[] = [];
-  if (from) { where += ' AND date >= ?'; params.push(from); }
-  if (to) { where += ' AND date <= ?'; params.push(to); }
+  const { where, params } = buildDateWhere(from, to, 'm');
 
   const rows = await db.all(`
     SELECT mt.name as type, mt.display_order,
@@ -372,13 +446,13 @@ app.get('/api/dashboard/by-type', asyncHandler(async (req: Request, res: Respons
 }));
 
 app.get('/api/dashboard/weekly', asyncHandler(async (req: Request, res: Response) => {
-  const { from, to } = req.query;
+  const parsed = dateRangeQuerySchema.safeParse(req.query);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Query inválida', details: parsed.error.flatten() });
+  }
+  const { from, to } = parsed.data;
   const db = await getDb();
-
-  let where = 'WHERE 1=1';
-  const params: any[] = [];
-  if (from) { where += ' AND date >= ?'; params.push(from); }
-  if (to) { where += ' AND date <= ?'; params.push(to); }
+  const { where, params } = buildDateWhere(from, to);
 
   const rows = await db.all(`
     SELECT
@@ -395,7 +469,7 @@ app.get('/api/dashboard/weekly', asyncHandler(async (req: Request, res: Response
   res.json({ data: rows });
 }));
 
-const PORT = process.env.PORT || 3001;
+const PORT = Number(process.env.PORT || 3001);
 
 app.use((_req: Request, res: Response) => {
   res.status(404).json({ error: 'Endpoint não encontrado' });
@@ -410,7 +484,9 @@ export { app };
 
 async function start() {
   await initSchema();
-  app.listen(PORT, () => console.log(`Server running on http://localhost:${PORT}`));
+  app.listen(PORT, '127.0.0.1', () =>
+    console.log(`Server running on http://127.0.0.1:${PORT}`)
+  );
 }
 
 const currentFile = resolve(fileURLToPath(import.meta.url));

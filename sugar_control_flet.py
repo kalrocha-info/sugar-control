@@ -3,6 +3,16 @@ Sugar Control - Python + Flet Prototype
 Single file: pyinstaller --onefile --noconsole sugar_control.py
 """
 import flet as ft
+from flet_charts import (
+    BarChart,
+    BarChartGroup,
+    BarChartRod,
+    ChartAxis,
+    ChartAxisLabel,
+    LineChart,
+    LineChartData,
+    LineChartDataPoint,
+)
 import sqlite3
 import json
 import os
@@ -12,14 +22,19 @@ from datetime import datetime, date, time, timedelta
 from pathlib import Path
 
 APP_NAME = "Sugar Control"
-GLUCOSE_MIN = 10
-GLUCOSE_MAX = 1000
+GLUCOSE_MIN = 20
+GLUCOSE_MAX = 600
 MAX_BACKUPS = 10
+RECENT_MEASUREMENTS_LIMIT = 5
+MEASUREMENTS_PAGE_SIZE = 50
 REQUIRED_TABLES = {"measurements", "measurement_types"}
+MEDICAL_DISCLAIMER = (
+    "Uso exclusivo para monitoramento pessoal. "
+    "Não substitui aconselhamento médico profissional."
+)
 
 _APPDATA = os.getenv("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
 DB_DIR = os.path.join(_APPDATA, APP_NAME)
-os.makedirs(DB_DIR, exist_ok=True)
 DB_PATH = os.path.join(DB_DIR, "glucemia.db")
 CONFIG_PATH = os.path.join(DB_DIR, "settings.json")
 
@@ -37,14 +52,19 @@ def _load_backup_dir():
     return os.path.join(DB_DIR, "backups")
 
 BACKUP_DIR = _load_backup_dir()
-os.makedirs(BACKUP_DIR, exist_ok=True)
+
+
+def _ensure_dir(path):
+    if path:
+        os.makedirs(path, exist_ok=True)
 
 def set_backup_dir(path):
     global BACKUP_DIR
     if not path or not str(path).strip():
         raise ValueError("Selecione uma pasta de backup.")
     BACKUP_DIR = os.path.abspath(os.path.expandvars(os.path.expanduser(str(path).strip())))
-    os.makedirs(BACKUP_DIR, exist_ok=True)
+    _ensure_dir(BACKUP_DIR)
+    _ensure_dir(os.path.dirname(CONFIG_PATH))
     try:
         data = {}
         try:
@@ -61,6 +81,7 @@ def set_backup_dir(path):
 
 # ===== DATABASE =====
 def init_db():
+    _ensure_dir(os.path.dirname(DB_PATH) or DB_DIR)
     conn = get_conn()
     c = conn.cursor()
     c.executescript("""
@@ -92,18 +113,22 @@ def init_db():
     """)
     
     types = [
-        (1, 'Jejum', 'Em jejum (mínimo 8h)'),
-        (2, '2 hr após café', '2 horas após café da manhã'),
-        (3, 'Almoço', 'Antes do almoço'),
-        (4, '2 hr após almoço', '2 horas após almoço'),
-        (5, 'Almoço (2hr após)', '2 horas após almoço (formato alternativo)'),
-        (6, 'Jantar', 'Antes do jantar'),
-        (7, '2 hr após jantar', '2 horas após jantar'),
-        (8, 'Ceia', 'Antes de dormir'),
-        (9, 'Madrugada', 'Durante a madrugada (3h-5h)'),
-        (10, 'Controlo', 'Medição de controlo genérica'),
+        (1, 'Jejum', 1, 'Em jejum (mínimo 8h)'),
+        (2, '2 hr após café', 2, '2 horas após café da manhã'),
+        (3, 'Almoço', 3, 'Antes do almoço'),
+        (4, '2 hr após almoço', 4, '2 horas após almoço'),
+        (5, 'Almoço (2hr após)', 5, '2 horas após almoço (formato alternativo)'),
+        (6, 'Jantar', 6, 'Antes do jantar'),
+        (7, '2 hr após jantar', 7, '2 horas após jantar'),
+        (8, 'Ceia', 8, 'Antes de dormir'),
+        (9, 'Madrugada', 9, 'Durante a madrugada (3h-5h)'),
+        (10, 'Controlo', 10, 'Medição de controlo genérica'),
     ]
-    c.executemany("INSERT OR IGNORE INTO measurement_types (id, name, description) VALUES (?, ?, ?)", types)
+    c.executemany(
+        "INSERT OR IGNORE INTO measurement_types (id, name, display_order, description) VALUES (?, ?, ?, ?)",
+        types,
+    )
+    c.execute("UPDATE measurement_types SET display_order = id WHERE display_order = 0")
     
     hba1c_data = [(4.0,68),(5.0,97),(5.5,111),(6.0,126),(6.5,140),(7.0,154),(7.5,169),(8.0,183),(8.5,197),(9.0,212),(9.5,226),(10.0,240),(10.5,255),(11.0,269),(12.0,298)]
     c.executemany("INSERT OR IGNORE INTO hba1c_reference (hba1c_pct, avg_glucose_mgdl) VALUES (?, ?)", hba1c_data)
@@ -289,6 +314,7 @@ def _remove_db_sidecars():
 def create_backup():
     if not os.path.exists(DB_PATH):
         raise FileNotFoundError("Banco de dados não encontrado.")
+    _ensure_dir(BACKUP_DIR)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     backup_name = f"glucemia_backup_{timestamp}.db"
     backup_path = os.path.join(BACKUP_DIR, backup_name)
@@ -314,6 +340,8 @@ def create_backup():
 
 
 def list_backups():
+    if not os.path.isdir(BACKUP_DIR):
+        return []
     result = []
     for b in sorted(Path(BACKUP_DIR).glob("glucemia_backup_*.db"), reverse=True):
         st = b.stat()
@@ -364,14 +392,26 @@ def get_db_path():
     return DB_PATH
 
 def generate_simple_pdf(dest_path, title, summary, measurements):
-    import unicodedata
-
     def pdf_text(value):
-        text = unicodedata.normalize("NFKD", str(value)).encode("ascii", "ignore").decode("ascii")
+        text = str(value).replace("\r", " ").replace("\n", " ")
         return text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
+    def wrap_line(text, max_chars=95):
+        if len(text) <= max_chars:
+            return [text]
+        chunks = []
+        remaining = text
+        while len(remaining) > max_chars:
+            split_at = remaining.rfind(" ", 0, max_chars)
+            if split_at <= 0:
+                split_at = max_chars
+            chunks.append(remaining[:split_at].rstrip())
+            remaining = remaining[split_at:].lstrip()
+        if remaining:
+            chunks.append(remaining)
+        return chunks
+
     lines = [
-        title,
         f"Medições: {summary.get('total', 0)}",
         f"Média: {summary.get('avg_glucose', 0)} mg/dL",
         f"HbA1c estimada: {summary.get('hba1c_estimated') or '—'}%",
@@ -380,51 +420,86 @@ def generate_simple_pdf(dest_path, title, summary, measurements):
     ]
     for row in measurements:
         note = row.get("notes") or ""
-        comment = "Observacao registrada: " + note if note else ""
-        lines.append(
+        comment = f"Observação registrada: {note}" if note else ""
+        entry = (
             f"{row['date']} {row['time'][:5]} - {row['type']} - "
             f"{row['glucose']} mg/dL{(' - ' + comment) if comment else ''}"
         )
+        lines.extend(wrap_line(entry))
         if row["glucose"] < 70:
-            lines.append("Comentario: valor abaixo de 70; verificar possivel hipoglicemia.")
+            lines.append("  Comentário: valor abaixo de 70 mg/dL; verificar possível hipoglicemia.")
         elif row["glucose"] > 250:
-            lines.append("Comentario: valor elevado; acompanhar orientacao medica.")
+            lines.append("  Comentário: valor elevado; acompanhar orientação médica.")
 
-    content = []
-    y = 760
-    content.append("BT /F1 16 Tf 50 800 Td (Sugar Control) Tj ET")
-    content.append(f"BT /F1 12 Tf 50 {y} Td ({pdf_text(title)}) Tj ET")
-    y -= 22
-    content.append(f"BT /F1 10 Tf 50 {y} Td ({pdf_text('Resumo')}) Tj ET")
-    y -= 18
-    for line in lines[1:]:
-        if y < 50:
-            break
-        content.append(f"BT /F1 9 Tf 50 {y} Td ({pdf_text(line)}) Tj ET")
+    pages_ops = []
+
+    def start_page(page_num):
+        ops = [
+            "BT /F1 16 Tf 50 800 Td (Sugar Control) Tj ET",
+            f"BT /F1 12 Tf 50 778 Td ({pdf_text(title)}) Tj ET",
+        ]
+        if page_num == 1:
+            ops.append(f"BT /F1 10 Tf 50 756 Td ({pdf_text('Resumo')}) Tj ET")
+            return ops, 738
+        return ops, 752
+
+    current_ops, y = start_page(1)
+    for line in lines:
+        if y < 65:
+            pages_ops.append(current_ops)
+            current_ops, y = start_page(len(pages_ops) + 1)
+        current_ops.append(f"BT /F1 9 Tf 50 {y} Td ({pdf_text(line)}) Tj ET")
         y -= 14
+    pages_ops.append(current_ops)
 
-    stream = ("\n".join(content) + "\n").encode("ascii")
+    total_pages = len(pages_ops)
+    for idx, ops in enumerate(pages_ops, start=1):
+        footer = f"{MEDICAL_DISCLAIMER}  |  Página {idx} de {total_pages}"
+        ops.append(f"BT /F1 8 Tf 50 32 Td ({pdf_text(footer)}) Tj ET")
+
+    page_obj_ids = [4 + i * 2 for i in range(total_pages)]
+    kids_ref = " ".join(f"{pid} 0 R" for pid in page_obj_ids)
     objects = [
-        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
-        "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
-        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n",
-        "4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
-        f"5 0 obj\n<< /Length {len(stream)} >>\nstream\n",
-        stream.decode("ascii") + "endstream\nendobj\n",
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        f"2 0 obj\n<< /Type /Pages /Kids [{kids_ref}] /Count {total_pages} >>\nendobj\n".encode("ascii"),
+        b"3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\nendobj\n",
     ]
-    pdf = "%PDF-1.4\n"
+
+    for i, ops in enumerate(pages_ops):
+        page_id = 4 + i * 2
+        stream_id = page_id + 1
+        stream_bytes = ("\n".join(ops) + "\n").encode("cp1252", errors="replace")
+        page_obj = (
+            f"{page_id} 0 obj\n"
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 842] "
+            f"/Resources << /Font << /F1 3 0 R >> >> /Contents {stream_id} 0 R >>\n"
+            f"endobj\n"
+        ).encode("ascii")
+        stream_obj = (
+            f"{stream_id} 0 obj\n<< /Length {len(stream_bytes)} >>\nstream\n".encode("ascii")
+            + stream_bytes
+            + b"endstream\nendobj\n"
+        )
+        objects.append(page_obj)
+        objects.append(stream_obj)
+
+    pdf_chunks = [b"%PDF-1.4\n"]
     offsets = [0]
+    current_offset = len(pdf_chunks[0])
     for obj in objects:
-        offsets.append(len(pdf.encode("ascii")))
-        pdf += obj
-    xref = len(pdf.encode("ascii"))
-    pdf += f"xref\n0 {len(objects) + 1}\n"
-    pdf += "0000000000 65535 f \n"
+        offsets.append(current_offset)
+        pdf_chunks.append(obj)
+        current_offset += len(obj)
+
+    xref_offset = current_offset
+    xref_lines = [f"xref\n0 {len(objects) + 1}\n", "0000000000 65535 f \n"]
     for offset in offsets[1:]:
-        pdf += f"{offset:010d} 00000 n \n"
-    pdf += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+        xref_lines.append(f"{offset:010d} 00000 n \n")
+    xref_lines.append(f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n")
+    pdf_chunks.append("".join(xref_lines).encode("ascii"))
+
     with open(dest_path, "wb") as f:
-        f.write(pdf.encode("ascii"))
+        f.write(b"".join(pdf_chunks))
     return dest_path
 
 
@@ -503,7 +578,7 @@ def get_summary(filters=None):
         alerts = {"hipo_alerta": 0, "hiper_alerta": 0, "grave": 0, "gravissimo": 0}
         if is_diabetic:
             alert_row = conn.execute(f"""
-                SELECT SUM(CASE WHEN glucose < 80 THEN 1 ELSE 0 END),
+                SELECT SUM(CASE WHEN glucose < 70 THEN 1 ELSE 0 END),
                        SUM(CASE WHEN glucose > 180 AND glucose <= 250 THEN 1 ELSE 0 END),
                        SUM(CASE WHEN glucose > 250 AND glucose <= 300 THEN 1 ELSE 0 END),
                        SUM(CASE WHEN glucose > 300 THEN 1 ELSE 0 END)
@@ -554,6 +629,46 @@ def get_summary(filters=None):
         "by_type_chart": [{"type": r[0], "values": _json_values(r[1]), "count": r[2],
                            "avg_glucose": round(r[3], 1), "min_glucose": r[4], "max_glucose": r[5]} for r in by_type_chart],
     }
+
+
+def get_trends(filters=None, interval="daily"):
+    filters = filters or {}
+    period_formats = {
+        "daily": "date",
+        "weekly": "strftime('%Y-W%W', date)",
+        "monthly": "strftime('%Y-%m', date)",
+    }
+    if interval not in period_formats:
+        raise ValueError("Intervalo inválido. Use daily, weekly ou monthly.")
+
+    where = "WHERE 1=1"
+    params = []
+    if filters.get("from"):
+        where += " AND date >= ?"
+        params.append(filters["from"])
+    if filters.get("to"):
+        where += " AND date <= ?"
+        params.append(filters["to"])
+
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            f"""
+            SELECT {period_formats[interval]} AS period,
+                   AVG(glucose) AS avg_glucose, COUNT(*) AS count
+            FROM measurements
+            {where}
+            GROUP BY period
+            ORDER BY period
+            """,
+            params,
+        ).fetchall()
+    finally:
+        conn.close()
+    return [
+        {"period": row[0], "avg_glucose": round(row[1], 1), "count": row[2]}
+        for row in rows
+    ]
 
 # ===== EXCEL IMPORT =====
 def _excel_to_date(value):
@@ -695,10 +810,15 @@ class SugarControlApp:
         self.current_filters = {"from": None, "to": None}
         self.summary = None
         self.measurements = []
+        self.measurements_total = 0
+        self.measurement_offset = 0
+        self.recent_measurements = []
         self.show_form = False
         self.tab_index = 0
         self.sort_by = "date"
         self.sort_direction = "desc"
+        self.trend_interval = "daily"
+        self.trend_chart_type = "line"
         self._pending_report_period = None
         self._pending_export_path = None
         self.save_picker = ft.FilePicker(on_result=self._on_save_result)
@@ -723,7 +843,6 @@ class SugarControlApp:
                 ft.PopupMenuItem(content="Exportar Backup...", icon=ft.Icons.DOWNLOAD, on_click=lambda e: self.export_backup()),
                 ft.PopupMenuItem(content="Importar Backup...", icon=ft.Icons.UPLOAD, on_click=lambda e: self.import_backup()),
                 ft.PopupMenuItem(content="Importar do Excel (.xlsm)...", icon=ft.Icons.TABLE_VIEW, on_click=lambda e: self.import_excel()),
-                ft.PopupMenuItem(content="Emitir Relatório PDF...", icon=ft.Icons.PICTURE_AS_PDF, on_click=lambda e: self.show_report_dialog()),
                 ft.PopupMenuItem(content="Emitir Relatório PDF...", icon=ft.Icons.PICTURE_AS_PDF, on_click=lambda e: self.show_report_dialog()),
                 ft.PopupMenuItem(content="Abrir Pasta de Backups", icon=ft.Icons.FOLDER_OPEN, on_click=lambda e: self.open_backup_folder()),
                 ft.PopupMenuItem(content="Configurar Pasta de Backup...", icon=ft.Icons.SETTINGS, on_click=lambda e: self.show_backup_folder_dialog()),
@@ -757,12 +876,14 @@ class SugarControlApp:
         # Tab navigation
         self.tab_defs = [
             ("Visão Geral", ft.Icons.DASHBOARD),
+            ("Todos os Lançamentos", ft.Icons.LIST),
             ("Tendências", ft.Icons.SHOW_CHART),
             ("Distribuição", ft.Icons.BAR_CHART),
             ("Por Tipo", ft.Icons.PIE_CHART),
         ]
         self.tab_bar = ft.Row(spacing=5, scroll=ft.ScrollMode.AUTO)
         self.overview_container = self.build_overview()
+        self.all_measurements_container = self.build_all_measurements()
         self.tab_content = ft.Container(content=self.overview_container, expand=True)
         self._render_tab_bar()
         
@@ -774,7 +895,11 @@ class SugarControlApp:
                 ft.Container(
                     content=ft.Column([self.tab_bar, self.tab_content], expand=True),
                     expand=True, padding=20,
-                )
+                ),
+                ft.Container(
+                    content=ft.Text(MEDICAL_DISCLAIMER, size=11, color=ft.Colors.GREY_600),
+                    padding=ft.Padding(20, 4, 20, 8),
+                ),
             ], expand=True)
         )
     
@@ -833,6 +958,15 @@ class SugarControlApp:
     
     def build_overview(self):
         self.summary_cards = ft.Row(spacing=15, wrap=True)
+        self.recent_measurements_list = ft.ListView(expand=True, spacing=8, padding=10)
+        return ft.Column([
+            self.summary_cards,
+            ft.Divider(),
+            ft.Text("Últimas 5 medições", size=16, weight=ft.FontWeight.BOLD),
+            self.recent_measurements_list,
+        ], expand=True)
+
+    def build_all_measurements(self):
         self.measurements_list = ft.ListView(expand=True, spacing=8, padding=10)
         self.sort_dropdown = ft.Dropdown(
             label="Ordenar por",
@@ -847,14 +981,30 @@ class SugarControlApp:
             ],
             on_select=lambda e: self.on_sort_change(e.control.value),
         )
+        self.measurements_page_label = ft.Text()
+        self.previous_page_button = ft.IconButton(
+            icon=ft.Icons.CHEVRON_LEFT,
+            tooltip="Página anterior",
+            on_click=lambda e: self.change_measurement_page(-1),
+        )
+        self.next_page_button = ft.IconButton(
+            icon=ft.Icons.CHEVRON_RIGHT,
+            tooltip="Próxima página",
+            on_click=lambda e: self.change_measurement_page(1),
+        )
         return ft.Column([
-            self.summary_cards,
-            ft.Divider(),
             ft.Row([
-                ft.Text("Medições", size=16, weight=ft.FontWeight.BOLD),
+                ft.Text("Todos os lançamentos", size=18, weight=ft.FontWeight.BOLD),
                 self.sort_dropdown,
             ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
             self.measurements_list,
+            ft.Row([
+                self.measurements_page_label,
+                ft.Row([
+                    self.previous_page_button,
+                    self.next_page_button,
+                ], spacing=0),
+            ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
         ], expand=True)
     
     def _toast(self, text, color):
@@ -884,36 +1034,139 @@ class SugarControlApp:
 
     def _refresh_tab_content(self):
         if self.tab_index == 1:
-            self.tab_content.content = self.build_trends_chart()
+            self.tab_content.content = self.all_measurements_container
         elif self.tab_index == 2:
-            self.tab_content.content = self.build_distribution_chart()
+            self.tab_content.content = self.build_trends_chart()
         elif self.tab_index == 3:
+            self.tab_content.content = self.build_distribution_chart()
+        elif self.tab_index == 4:
             self.tab_content.content = self.build_by_type_chart()
         else:
             self.tab_content.content = self.overview_container
 
     def build_trends_chart(self):
-        if not self.summary: return ft.Text("Sem dados")
-        data = self.summary.get("trends", [])
-        if not data: return ft.Text("Sem dados para tendências")
-
-        max_v = max(d["avg_glucose"] for d in data) or 1
-        columns = []
-        for d in data:
-            h = max(4, int(d["avg_glucose"] / max_v * 220))
-            columns.append(ft.Column([
-                ft.Text(f'{d["avg_glucose"]:.0f}', size=9, color=ft.Colors.GREY_700),
-                ft.Container(width=22, height=h, bgcolor=ft.Colors.BLUE_500, border_radius=3),
-                ft.Text(str(d["period"])[-5:], size=8, color=ft.Colors.GREY_600),
-            ], height=300, alignment=ft.MainAxisAlignment.END,
-                horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=4))
-
-        return ft.Container(
-            content=ft.Row(columns, spacing=8, scroll=ft.ScrollMode.AUTO,
-                           alignment=ft.MainAxisAlignment.START,
-                           vertical_alignment=ft.CrossAxisAlignment.END),
-            height=340, padding=10,
+        interval_dropdown = ft.Dropdown(
+            label="Agrupar por",
+            value=self.trend_interval,
+            width=180,
+            options=[
+                ft.DropdownOption(key="daily", text="Diário"),
+                ft.DropdownOption(key="weekly", text="Semanal"),
+                ft.DropdownOption(key="monthly", text="Mensal"),
+            ],
+            on_select=lambda e: self.on_trend_options_change(
+                interval=e.control.value
+            ),
         )
+        chart_type_dropdown = ft.Dropdown(
+            label="Tipo de gráfico",
+            value=self.trend_chart_type,
+            width=180,
+            options=[
+                ft.DropdownOption(key="line", text="Linha"),
+                ft.DropdownOption(key="bar", text="Barras"),
+            ],
+            on_select=lambda e: self.on_trend_options_change(
+                chart_type=e.control.value
+            ),
+        )
+        data = get_trends(self.current_filters, self.trend_interval)
+        if not data:
+            chart = ft.Container(
+                content=ft.Text("Sem dados para o período selecionado."),
+                alignment=ft.Alignment.CENTER,
+                expand=True,
+            )
+        else:
+            labels = self._trend_axis_labels(data)
+            values = [item["avg_glucose"] for item in data]
+            max_y = max(values) * 1.15 or 1
+            chart_axis = ChartAxis(labels=labels, label_size=36)
+            if self.trend_chart_type == "bar":
+                chart = BarChart(
+                    groups=[
+                        BarChartGroup(
+                            x=index,
+                            rods=[
+                                BarChartRod(
+                                    to_y=value,
+                                    color=ft.Colors.BLUE_500,
+                                    tooltip=(
+                                        f'{item["period"]}: {value:.1f} mg/dL'
+                                    ),
+                                )
+                            ],
+                        )
+                        for index, (item, value) in enumerate(zip(data, values))
+                    ],
+                    bottom_axis=chart_axis,
+                    left_axis=ChartAxis(show_min=True, show_max=True),
+                    min_y=0,
+                    max_y=max_y,
+                    horizontal_grid_lines=None,
+                    height=350,
+                    expand=True,
+                )
+            else:
+                chart = LineChart(
+                    data_series=[
+                        LineChartData(
+                            points=[
+                                LineChartDataPoint(
+                                    x=index,
+                                    y=value,
+                                    tooltip=(
+                                        f'{item["period"]}: {value:.1f} mg/dL'
+                                    ),
+                                )
+                                for index, (item, value) in enumerate(
+                                    zip(data, values)
+                                )
+                            ],
+                            color=ft.Colors.BLUE_500,
+                            curved=True,
+                            point=True,
+                        )
+                    ],
+                    bottom_axis=chart_axis,
+                    left_axis=ChartAxis(show_min=True, show_max=True),
+                    min_x=0,
+                    max_x=max(len(data) - 1, 1),
+                    min_y=0,
+                    max_y=max_y,
+                    height=350,
+                    expand=True,
+                )
+
+        return ft.Column([
+            ft.Row([interval_dropdown, chart_type_dropdown], wrap=True),
+            chart,
+        ], expand=True, spacing=12)
+
+    @staticmethod
+    def _trend_axis_labels(data):
+        stride = max(1, (len(data) + 9) // 10)
+        indices = list(range(0, len(data), stride))
+        if len(data) > 1 and indices[-1] != len(data) - 1:
+            indices.append(len(data) - 1)
+        return [
+            ChartAxisLabel(value=index, label=data[index]["period"])
+            for index in indices
+        ]
+
+    def on_trend_options_change(self, interval=None, chart_type=None):
+        if interval is not None:
+            self.trend_interval = interval
+        if chart_type is not None:
+            self.trend_chart_type = chart_type
+        self._refresh_tab_content()
+        self.tab_content.update()
+
+    def change_measurement_page(self, direction):
+        next_offset = self.measurement_offset + direction * MEASUREMENTS_PAGE_SIZE
+        if 0 <= next_offset < self.measurements_total:
+            self.measurement_offset = next_offset
+            self.load_data()
 
     def build_distribution_chart(self):
         if not self.summary: return ft.Text("Sem dados")
@@ -960,12 +1213,28 @@ class SugarControlApp:
     
     def load_data(self):
         self.summary = get_summary(self.current_filters)
-        self.measurements, _ = get_measurements({
+        self.recent_measurements, _ = get_measurements({
             **self.current_filters,
-            "limit": 1000,
+            "limit": RECENT_MEASUREMENTS_LIMIT,
+            "sort": "desc",
+            "sort_by": "date",
+        })
+        query = {
+            **self.current_filters,
+            "limit": MEASUREMENTS_PAGE_SIZE,
+            "offset": self.measurement_offset,
             "sort": self.sort_direction,
             "sort_by": self.sort_by,
-        })
+        }
+        self.measurements, self.measurements_total = get_measurements(query)
+        if self.measurement_offset >= self.measurements_total and self.measurement_offset:
+            self.measurement_offset = max(
+                0,
+                ((self.measurements_total - 1) // MEASUREMENTS_PAGE_SIZE)
+                * MEASUREMENTS_PAGE_SIZE,
+            )
+            query["offset"] = self.measurement_offset
+            self.measurements, self.measurements_total = get_measurements(query)
         self.refresh_ui()
     
     def refresh_ui(self):
@@ -987,7 +1256,25 @@ class SugarControlApp:
         self.summary_cards.controls = [self.card(c) for c in cards]
         
         # Measurements list
-        self.measurements_list.controls = [self.measurement_card(m) for m in self.measurements]
+        self.recent_measurements_list.controls = [
+            self.measurement_card(m) for m in self.recent_measurements
+        ] or [ft.Text("Nenhuma medição encontrada no período selecionado.")]
+        self.measurements_list.controls = [
+            self.measurement_card(m) for m in self.measurements
+        ] or [ft.Text("Nenhuma medição encontrada no período selecionado.")]
+        page_start = self.measurement_offset + 1 if self.measurements_total else 0
+        page_end = min(
+            self.measurement_offset + len(self.measurements),
+            self.measurements_total,
+        )
+        self.measurements_page_label.value = (
+            f"Exibindo {page_start}–{page_end} de {self.measurements_total}"
+        )
+        self.previous_page_button.disabled = self.measurement_offset == 0
+        self.next_page_button.disabled = (
+            self.measurement_offset + MEASUREMENTS_PAGE_SIZE
+            >= self.measurements_total
+        )
         
         # Refresh content of the currently visible tab
         self._refresh_tab_content()
@@ -1011,7 +1298,7 @@ class SugarControlApp:
         )
     
     def measurement_card(self, m):
-        color = (ft.Colors.RED if m["glucose"] < 80 else ft.Colors.GREEN if m["glucose"] <= 100 
+        color = (ft.Colors.RED if m["glucose"] < 70 else ft.Colors.GREEN if m["glucose"] <= 100 
                  else ft.Colors.YELLOW if m["glucose"] <= 140 else ft.Colors.ORANGE if m["glucose"] <= 180 
                  else ft.Colors.RED_400 if m["glucose"] <= 250 else ft.Colors.RED_900)
         return ft.Card(
@@ -1049,7 +1336,7 @@ class SugarControlApp:
         )
     
     def glucose_label(self, g):
-        if g < 80: return "Hipoglicemia"
+        if g < 70: return "Hipoglicemia"
         if g <= 100: return "Normal"
         if g <= 140: return "OK pós-prandial"
         if g <= 180: return "Elevado"
@@ -1069,11 +1356,13 @@ class SugarControlApp:
             self.sort_by, self.sort_direction = "glucose", "desc"
         else:
             self.sort_by, self.sort_direction = "glucose", "asc"
+        self.measurement_offset = 0
         self.load_data()
 
     def on_date_change(self):
         self.current_filters["from"] = self.date_from.value or None
         self.current_filters["to"] = self.date_to.value or None
+        self.measurement_offset = 0
         self.load_data()
     
     def set_preset(self, days):
@@ -1193,6 +1482,7 @@ class SugarControlApp:
             ft.PopupMenuItem(content="Exportar Backup...", icon=ft.Icons.DOWNLOAD, on_click=lambda e: self.export_backup()),
             ft.PopupMenuItem(content="Importar Backup...", icon=ft.Icons.UPLOAD, on_click=lambda e: self.import_backup()),
             ft.PopupMenuItem(content="Importar do Excel (.xlsm)...", icon=ft.Icons.TABLE_VIEW, on_click=lambda e: self.import_excel()),
+            ft.PopupMenuItem(content="Emitir Relatório PDF...", icon=ft.Icons.PICTURE_AS_PDF, on_click=lambda e: self.show_report_dialog()),
             ft.PopupMenuItem(content="Abrir Pasta de Backups", icon=ft.Icons.FOLDER_OPEN, on_click=lambda e: self.open_backup_folder()),
             ft.PopupMenuItem(content="Configurar Pasta de Backup...", icon=ft.Icons.SETTINGS, on_click=lambda e: self.show_backup_folder_dialog()),
             ft.PopupMenuItem(),
@@ -1477,6 +1767,7 @@ def _run_cli_import():
         result = {"ok": False, "error": str(ex)}
     out = sys.argv[3] if len(sys.argv) >= 4 else os.path.join(DB_DIR, "last_import.json")
     try:
+        _ensure_dir(os.path.dirname(out))
         with open(out, "w", encoding="utf-8") as f:
             json.dump(result, f, ensure_ascii=False)
     except OSError:

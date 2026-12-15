@@ -6,11 +6,10 @@
 !include "nsDialogs.nsh"
 
 !define APP_NAME "Sugar Control"
-!define APP_VERSION "1.0.2"
+!define APP_VERSION "1.0.4"
 !define APP_PUBLISHER "CASR-Solutions"
 !define APP_EXE "Sugar Control.exe"
 !define INSTALL_DIR "$PROGRAMFILES64\Sugar Control"
-!define APPDATA_DIR "$APPDATA\Sugar Control"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Sugar Control"
 !define UNINSTALLER_NAME "uninstall.exe"
 
@@ -52,6 +51,7 @@ Var RemoveRadio
 Var ActionInfo
 Var RemoveDataCheckbox
 Var RemoveUserData
+Var UserDataDir
 
 !define INSTALL_TYPE_UPDATE 0
 !define INSTALL_TYPE_FRESH 1
@@ -151,7 +151,7 @@ Section "Sugar Control"
         DeleteRegKey HKLM "Software\${APP_NAME}"
 
         ${If} $RemoveUserData == ${BST_CHECKED}
-            RMDir /r "${APPDATA_DIR}"
+            RMDir /r "$UserDataDir"
         ${EndIf}
 
         Quit
@@ -210,7 +210,7 @@ Section "Uninstall"
     RMDir "$INSTDIR"
 
     ${If} $RemoveUserData == ${BST_CHECKED}
-        RMDir /r "${APPDATA_DIR}"
+        RMDir /r "$UserDataDir"
     ${EndIf}
 
     DeleteRegKey HKLM "${UNINSTALL_KEY}"
@@ -219,6 +219,8 @@ SectionEnd
 
 Function .onInit
     SetRegView 64
+    SetShellVarContext current
+    StrCpy $UserDataDir "$APPDATA\${APP_NAME}"
     SetShellVarContext all
     ReadRegStr $INSTDIR HKLM "Software\${APP_NAME}" "Install_Dir"
     ${If} $INSTDIR == ""
@@ -233,7 +235,7 @@ Function .onInit
     ${EndIf}
     ${If} $PreviousVersion != ""
         StrCpy $InstallType ${INSTALL_TYPE_UPDATE}
-    ${ElseIf} ${FileExists} "${APPDATA_DIR}\glucemia.db"
+    ${ElseIf} ${FileExists} "$UserDataDir\glucemia.db"
         StrCpy $InstallType ${INSTALL_TYPE_UPDATE}
     ${Else}
         StrCpy $InstallType ${INSTALL_TYPE_FRESH}
@@ -247,6 +249,8 @@ FunctionEnd
 
 Function un.onInit
     SetRegView 64
+    SetShellVarContext current
+    StrCpy $UserDataDir "$APPDATA\${APP_NAME}"
     SetShellVarContext all
     StrCpy $RemoveUserData ${BST_UNCHECKED}
 FunctionEnd

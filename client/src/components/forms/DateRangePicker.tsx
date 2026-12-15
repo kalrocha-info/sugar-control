@@ -1,3 +1,6 @@
+import { useState } from 'react';
+import { toLocalDateString } from '../../lib/utils';
+
 interface DateRangePickerProps {
   from: string;
   to: string;
@@ -5,6 +8,7 @@ interface DateRangePickerProps {
 }
 
 export function DateRangePicker({ from, to, onChange }: DateRangePickerProps) {
+  const [todayMax] = useState(() => toLocalDateString());
   const defaultPresets = [
     { label: 'Últimos 7 dias', days: 7 },
     { label: 'Últimos 30 dias', days: 30 },
@@ -29,8 +33,8 @@ export function DateRangePicker({ from, to, onChange }: DateRangePickerProps) {
     }
 
     onChange(
-      newFrom.toISOString().split('T')[0],
-      newTo.toISOString().split('T')[0]
+      toLocalDateString(newFrom),
+      toLocalDateString(newTo)
     );
   };
 
@@ -55,7 +59,7 @@ export function DateRangePicker({ from, to, onChange }: DateRangePickerProps) {
             onChange={e => onChange(from, e.target.value)}
             className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 text-sm"
             min={from || undefined}
-            max={new Date().toISOString().split('T')[0]}
+            max={todayMax}
           />
         </div>
       </div>

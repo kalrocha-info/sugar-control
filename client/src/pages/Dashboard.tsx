@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { StatCard, MeasurementCard } from '../components/ui/StatCard';
 import { TrendsChart } from '../components/charts/TrendsChart';
 import { DistributionChart } from '../components/charts/DistributionChart';
@@ -6,42 +6,19 @@ import { ByTypeChart } from '../components/charts/ByTypeChart';
 import { WeeklyHeatmap } from '../components/charts/WeeklyHeatmap';
 import { MeasurementForm } from '../components/forms/MeasurementForm';
 import { DateRangePicker } from '../components/forms/DateRangePicker';
-
-interface MeasurementType {
-  id: number;
-  name: string;
-  display_order: number;
-  description: string;
-}
-
-interface Measurement {
-  id: number;
-  date: string;
-  time: string;
-  glucose: number;
-  notes: string;
-  hba1c_estimated: number;
-  created_at: string;
-  type: string;
-  display_order: number;
-}
-
-interface DashboardSummary {
-  total: number;
-  avg_glucose: number;
-  min_glucose: number;
-  max_glucose: number;
-  hba1c_estimated: number | null;
-  pct_in_target: number;
-  last_measurement: Measurement | null;
-  by_type: Array<{
-    type: string;
-    count: number;
-    avg_glucose: number;
-    min_glucose: number;
-    max_glucose: number;
-  }>;
-}
+import {
+  fetchJson,
+  type DashboardSummary,
+  type Measurement,
+  type MeasurementType,
+} from '../lib/api';
+import {
+  cn,
+  getHbA1cColor,
+  getHbA1cLabel,
+  MEDICAL_DISCLAIMER,
+  toLocalDateString,
+} from '../lib/utils';
 
 interface TrendsData {
   period: string;
@@ -71,33 +48,6 @@ interface WeeklyData {
   count: number;
 }
 
-const isElectron = typeof window !== 'undefined' && (window.navigator?.userAgent?.includes('Electron') || (window as any).process?.type === 'renderer');
-const API_BASE = isElectron ? 'http://localhost:3001/api' : '/api';
-
-async function fetchJson<T>(endpoint: string): Promise<T> {
-  const res = await fetch(`${API_BASE}${endpoint}`);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
-}
-
-function getHbA1cColor(hba1c: number | null): string {
-  if (hba1c === null) return 'text-gray-500';
-  if (hba1c < 5.7) return 'text-green-700';
-  if (hba1c < 6.5) return 'text-yellow-700';
-  return 'text-red-700';
-}
-
-function getHbA1cLabel(hba1c: number | null): string {
-  if (hba1c === null) return '—';
-  if (hba1c < 5.7) return 'Normal';
-  if (hba1c < 6.5) return 'Pré-diabetes';
-  return 'Diabetes';
-}
-
-function cn(...classes: (string | undefined | null | false)[]) {
-  return classes.filter(Boolean).join(' ');
-}
-
 export function Dashboard() {
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [measurements, setMeasurements] = useState<Measurement[]>([]);
@@ -109,9 +59,9 @@ export function Dashboard() {
   const [from, setFrom] = useState(() => {
     const d = new Date();
     d.setDate(d.getDate() - 30);
-    return d.toISOString().split('T')[0];
+    return toLocalDateString(d);
   });
-  const [to, setTo] = useState(() => new Date().toISOString().split('T')[0]);
+  const [to, setTo] = useState(() => toLocalDateString());
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [activeTab, setActiveTab] = useState<'overview' | 'trends' | 'distribution' | 'bytype' | 'weekly' | 'all'>('overview');
@@ -119,8 +69,7 @@ export function Dashboard() {
   const [trendChartType, setTrendChartType] = useState<'line' | 'bar'>('line');
   const [measurementSort, setMeasurementSort] = useState<'date-desc' | 'date-asc' | 'type-asc' | 'glucose-desc' | 'glucose-asc'>('date-desc');
 
-  const fetchData = async () => {
-    setLoading(true);
+  const fetchData = useCallback(async () => {
     try {
       const [sortBy, sortDirection] = measurementSort.split('-');
       const sortByParam = sortBy === 'glucose' ? 'glucose' : sortBy === 'type' ? 'type' : 'date';
@@ -146,11 +95,11 @@ export function Dashboard() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [from, to, trendInterval, measurementSort]);
 
   useEffect(() => {
-    fetchData();
-  }, [from, to, trendInterval, measurementSort]);
+    void fetchData();
+  }, [fetchData]);
 
   const handleDateChange = (newFrom: string, newTo: string) => {
     setFrom(newFrom);
@@ -158,17 +107,17 @@ export function Dashboard() {
   };
 
   const handleMeasurementSaved = () => {
-    fetchData();
+    void fetchData();
     setShowForm(false);
   };
 
   const handleDelete = async (id: number) => {
     if (!confirm('Excluir esta medição?')) return;
     try {
-      await fetch(`${API_BASE}/measurements/${id}`, { method: 'DELETE' });
-      fetchData();
+      await fetchJson<{ ok: boolean }>(`/measurements/${id}`, { method: 'DELETE' });
+      await fetchData();
     } catch (err) {
-      alert('Erro ao excluir');
+      alert(`Erro ao excluir: ${err instanceof Error ? err.message : 'Erro desconhecido'}`);
     }
   };
 
@@ -188,15 +137,13 @@ export function Dashboard() {
       return;
     }
     try {
-      const response = await fetch(`${API_BASE}/measurements/${measurement.id}`, {
+      await fetchJson<Measurement>(`/measurements/${measurement.id}`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ date, time, type, glucose, notes }),
       });
-      if (!response.ok) throw new Error('Erro ao atualizar');
       await fetchData();
     } catch (err) {
-      alert('Erro ao editar medição');
+      alert(`Erro ao editar medição: ${err instanceof Error ? err.message : 'Erro desconhecido'}`);
     }
   };
 
@@ -469,7 +416,7 @@ export function Dashboard() {
             {/* All measurements */}
             <div role="tabpanel" id="all-panel" aria-labelledby="all-tab" className={activeTab === 'all' ? 'block' : 'hidden'}>
               <div className="flex items-center justify-between gap-3 mb-4">
-                <h3 className="text-lg font-semibold text-gray-900">Todas as medicações</h3>
+                <h3 className="text-lg font-semibold text-gray-900">Todas as medições</h3>
                 <select
                   value={measurementSort}
                   onChange={event => setMeasurementSort(event.target.value as any)}
@@ -515,6 +462,9 @@ export function Dashboard() {
             </div>
           </div>
         </div>
+        <footer className="mt-6 text-center text-xs text-gray-500">
+          {MEDICAL_DISCLAIMER}
+        </footer>
       </main>
     </div>
   );

@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import type { MeasurementType } from '../../lib/api';
+import { fetchJson } from '../../lib/api';
+import { toLocalDateString, toLocalTimeString } from '../../lib/utils';
 
 interface MeasurementFormProps {
   types: MeasurementType[];
@@ -9,13 +11,13 @@ interface MeasurementFormProps {
 }
 
 export function MeasurementForm({ types, onSuccess, initialDate, initialTime }: MeasurementFormProps) {
-  const [formData, setFormData] = useState({
-    date: initialDate || new Date().toISOString().split('T')[0],
-    time: initialTime || new Date().toTimeString().slice(0, 5),
+  const [formData, setFormData] = useState(() => ({
+    date: initialDate || toLocalDateString(),
+    time: initialTime || toLocalTimeString(),
     type: types[0]?.name || '',
     glucose: '',
     notes: '',
-  });
+  }));
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
 
@@ -33,18 +35,14 @@ export function MeasurementForm({ types, onSuccess, initialDate, initialTime }: 
     return Object.keys(newErrors).length === 0;
   };
 
-  const isElectron = typeof window !== 'undefined' && (window.navigator?.userAgent?.includes('Electron') || (window as any).process?.type === 'renderer');
-  const API_BASE = isElectron ? 'http://localhost:3001/api' : '/api';
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!validate()) return;
 
     setLoading(true);
     try {
-      const response = await fetch(`${API_BASE}/measurements`, {
+      await fetchJson('/measurements', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           date: formData.date,
           time: formData.time,
@@ -53,13 +51,12 @@ export function MeasurementForm({ types, onSuccess, initialDate, initialTime }: 
           notes: formData.notes || undefined,
         }),
       });
-      if (!response.ok) throw new Error('Erro ao salvar');
       onSuccess();
       setFormData(prev => ({
         ...prev,
         glucose: '',
         notes: '',
-        time: new Date().toTimeString().slice(0, 5),
+        time: toLocalTimeString(),
       }));
     } catch (err) {
       setErrors({ submit: err instanceof Error ? err.message : 'Erro ao salvar' });

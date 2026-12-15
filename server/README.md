@@ -1,0 +1,104 @@
+# API Sugar Control
+
+API local em Node.js, Express e SQLite, usada pela alternativa Electron/React.
+Ela também pode servir como base para uma versão web futura, mas atualmente
+não é um backend pronto para ser exposto à rede.
+
+## Requisitos e comandos
+
+Requer Node.js/npm. O importador Excel opcional também requer Python e as
+dependências de `requirements.txt` na raiz do projeto.
+
+```powershell
+npm ci
+npm run db:init
+npm run dev
+```
+
+Comandos disponíveis:
+
+```powershell
+npm run dev         # servidor TypeScript em modo watch
+npm run build       # compila para dist/
+npm start           # inicia a versão compilada
+npm test             # build e testes Node
+npm run db:init      # cria o schema e os dados de referência
+npm run db:seed      # insere tipos e referências padrão, sem duplicá-los
+npm run import:excel # importa a planilha local descrita abaixo
+```
+
+Por padrão, o servidor usa a porta `3001`, configurável por `PORT`. A execução
+isolada armazena o banco em `server/data/glucemia.db`. Quando iniciada pelo
+Electron, usa `ELECTRON_USER_DATA\glucemia.db` para manter os dados no perfil
+do aplicativo.
+
+## Autenticação e acesso local
+
+Configure `SUGAR_CONTROL_API_TOKEN` no ambiente do processo da API. Todos os
+endpoints, exceto `GET /health`, exigem:
+
+```http
+Authorization: Bearer <SUGAR_CONTROL_API_TOKEN>
+```
+
+Sem token configurado, os endpoints protegidos respondem `503`; token ausente
+ou incorreto responde `401`. A API aceita somente hosts locais (`127.0.0.1` e
+`localhost`) e faz bind em loopback. O Electron gera um token aleatório por
+execução e o injeta no processo da API; o processo de renderização não deve
+recebê-lo.
+
+Para desenvolvimento do frontend web no navegador, configure o mesmo token
+nos processos do servidor e do Vite: o proxy de desenvolvimento encaminha o
+header de autenticação. Não versione o token, não o embuta no frontend e não
+exponha diretamente a API à rede. Uma implantação web precisa de autenticação
+e de um proxy/backend apropriado.
+
+## Endpoints
+
+Com exceção de `/health`, todos requerem autenticação. Datas usam
+`AAAA-MM-DD`; os filtros `from` e `to` são inclusivos quando aplicáveis.
+
+| Método e rota | Uso |
+|---|---|
+| `GET /health` | Verifica se o serviço responde; não exige token |
+| `GET /api/types` | Lista tipos de medição |
+| `GET /api/measurements` | Lista medições; aceita `from`, `to`, `type`, `limit` (1–1000), `offset`, `sort` (`asc`/`desc`) e `sort_by` (`date`/`type`/`glucose`) |
+| `GET /api/measurements/:id` | Consulta uma medição |
+| `POST /api/measurements` | Cria uma medição |
+| `PUT /api/measurements/:id` | Atualiza uma medição |
+| `DELETE /api/measurements/:id` | Remove uma medição |
+| `GET /api/dashboard/summary` | Resumo do painel; aceita `from` e `to` |
+| `GET /api/dashboard/trends` | Tendências; aceita `from`, `to` e `interval` (`hour`, `day`, `week`, `month` ou `year`) |
+| `GET /api/dashboard/distribution` | Distribuição por faixas; aceita `from` e `to` |
+| `GET /api/dashboard/by-type` | Agregações por tipo; aceita `from` e `to` |
+| `GET /api/dashboard/weekly` | Agregações por dia da semana e hora; aceita `from` e `to` |
+| `POST /api/database/backup` | Cria cópia do banco no caminho `destination` informado |
+| `POST /api/database/export` | Exporta o banco para `destination` |
+| `POST /api/database/import` | Substitui o banco pelo arquivo em `source` |
+
+O corpo para criar ou atualizar uma medição é JSON com `date`, `time`, `type`,
+`glucose` e `notes` opcional. A glicemia deve ser um inteiro entre 20 e 600.
+Importar um banco substitui o banco atual; faça um backup antes da operação.
+As rotas de banco recebem caminhos de arquivos do próprio computador e devem
+ser usadas apenas por processos locais confiáveis.
+
+## Importação Excel de manutenção
+
+`npm run import:excel` lê `00_MEDICAO-GLICEMIA.xlsm` na raiz do projeto. A
+planilha precisa ter a aba `Medicoes`; os dados começam na linha 2 e são lidos
+das colunas B–F: data, hora, tipo, glicemia e observação. O parser usa
+`openpyxl` via Python; instale as dependências Python na raiz antes de executar.
+Se o comando `python` não apontar para o interpretador correto, defina
+`SUGAR_CONTROL_PYTHON`.
+
+O script insere linhas válidas no banco ativo e não verifica duplicatas. Evite
+executá-lo novamente sobre os mesmos dados sem antes verificar o banco.
+Esse script é ferramenta de manutenção e não é incluído no pacote Electron.
+
+## Testes
+
+```powershell
+npm test
+```
+
+O comando compila o servidor e executa os testes Node em `test/*.test.js`.

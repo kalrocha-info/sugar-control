@@ -75,11 +75,15 @@ export function WeeklyHeatmap({ data, className }: WeeklyHeatmapProps) {
           ))}
         </tbody>
       </table>
-      <div className="flex items-center gap-4 mt-3 text-xs text-gray-600">
+      <div className="flex flex-wrap items-center gap-4 mt-3 text-xs text-gray-600">
         <span>Legenda:</span>
         <div className="flex items-center gap-2">
+          <span className="inline-block w-6 h-4 bg-red-600 rounded" />
+          <span>Hipoglicemia (&lt;70)</span>
+        </div>
+        <div className="flex items-center gap-2">
           <span className="inline-block w-6 h-4 bg-green-500 rounded" />
-          <span>Normal (≤100)</span>
+          <span>Normal (70-100)</span>
         </div>
         <div className="flex items-center gap-2">
           <span className="inline-block w-6 h-4 bg-yellow-400 rounded" />

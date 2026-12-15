@@ -1,3 +1,5 @@
+import { cn, formatDateTime, getGlucoseColor, getGlucoseLabel, getTypeColor } from '../../lib/utils';
+
 interface StatCardProps {
   title: string;
   value: string | number;
@@ -8,7 +10,6 @@ interface StatCardProps {
 }
 
 export function StatCard({ title, value, subtitle, trend, className, children }: StatCardProps) {
-  const cn = (...classes: (string | undefined | null | false)[]) => classes.filter(Boolean).join(' ');
   return (
     <div className={cn('bg-white rounded-xl border border-gray-200 p-5 shadow-sm', className)}>
       <div className="flex items-start justify-between">
@@ -44,55 +45,10 @@ interface MeasurementCardProps {
   onDelete?: (id: number) => void;
 }
 
-function getGlucoseColor(glucose: number): string {
-  if (glucose < 70) return 'text-red-600 bg-red-50 border-red-200';
-  if (glucose <= 100) return 'text-green-700 bg-green-50 border-green-200';
-  if (glucose <= 140) return 'text-yellow-700 bg-yellow-50 border-yellow-200';
-  if (glucose <= 180) return 'text-orange-700 bg-orange-50 border-orange-200';
-  if (glucose <= 250) return 'text-red-700 bg-red-50 border-red-200';
-  return 'text-red-900 bg-red-100 border-red-300';
-}
-
-function getGlucoseLabel(glucose: number): string {
-  if (glucose < 70) return 'Hipoglicemia';
-  if (glucose <= 100) return 'Normal';
-  if (glucose <= 140) return 'Pré-diabetes / Pós-prandial OK';
-  if (glucose <= 180) return 'Elevado';
-  if (glucose <= 250) return 'Muito elevado';
-  return 'Crítico';
-}
-
-function getTypeColor(type: string): string {
-  const typeColors: Record<string, string> = {
-    'Jejum': 'bg-blue-100 text-blue-800',
-    '2 hr após café': 'bg-indigo-100 text-indigo-800',
-    'Almoço': 'bg-green-100 text-green-800',
-    '2 hr após almoço': 'bg-emerald-100 text-emerald-800',
-    'Almoço (2hr após)': 'bg-emerald-100 text-emerald-800',
-    'Jantar': 'bg-amber-100 text-amber-800',
-    '2 hr após jantar': 'bg-orange-100 text-orange-800',
-    'Ceia': 'bg-purple-100 text-purple-800',
-    'Madrugada': 'bg-gray-100 text-gray-800',
-    'Controlo': 'bg-slate-100 text-slate-800',
-  };
-  return typeColors[type] || 'bg-gray-100 text-gray-800';
-}
-
-function formatDateTime(dateStr: string, timeStr: string): string {
-  return new Date(`${dateStr}T${timeStr}`).toLocaleString('pt-BR', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
-
 export function MeasurementCard({ measurement, onDelete }: MeasurementCardProps) {
   const glucoseColor = getGlucoseColor(measurement.glucose);
   const glucoseLabel = getGlucoseLabel(measurement.glucose);
   const typeColor = getTypeColor(measurement.type);
-  const cn = (...classes: (string | undefined | null | false)[]) => classes.filter(Boolean).join(' ');
 
   return (
     <div className="bg-white rounded-xl border border-gray-200 p-4 shadow-sm hover:shadow-md transition-shadow">
