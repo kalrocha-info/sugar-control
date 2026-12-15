@@ -77,10 +77,15 @@ Com exceção de `/health`, todos requerem autenticação. Datas usam
 | `POST /api/database/import` | Substitui o banco pelo arquivo em `source` |
 
 O corpo para criar ou atualizar uma medição é JSON com `date`, `time`, `type`,
-`glucose` e `notes` opcional. A glicemia deve ser um inteiro entre 20 e 600.
-Importar um banco substitui o banco atual; faça um backup antes da operação.
-As rotas de banco recebem caminhos de arquivos do próprio computador e devem
-ser usadas apenas por processos locais confiáveis.
+`glucose` e `notes` opcional. Datas (`AAAA-MM-DD`) e horas (`HH:MM` ou
+`HH:MM:SS`) passam por validação real de calendário/horário, `:id` exige inteiro
+positivo e a glicemia deve ser um inteiro entre `20` e `600`.
+
+Antes de substituir o banco ativo, `POST /api/database/import` valida o schema
+SQLite (`measurements` e `measurement_types`) e grava automaticamente um backup
+de segurança em `backups\glucemia_pre_import_*.db`. Ainda assim, como as rotas
+de banco recebem caminhos de arquivos locais, devem ser usadas apenas por
+processos locais confiáveis.
 
 ## Importação Excel de manutenção
 
@@ -89,11 +94,11 @@ planilha precisa ter a aba `Medicoes`; os dados começam na linha 2 e são lidos
 das colunas B–F: data, hora, tipo, glicemia e observação. O parser usa
 `openpyxl` via Python; instale as dependências Python na raiz antes de executar.
 Se o comando `python` não apontar para o interpretador correto, defina
-`SUGAR_CONTROL_PYTHON`.
+`SUGAR_CONTROL_PYTHON` (por exemplo, `..\.venv\Scripts\python.exe`).
 
-O script insere linhas válidas no banco ativo e não verifica duplicatas. Evite
-executá-lo novamente sobre os mesmos dados sem antes verificar o banco.
-Esse script é ferramenta de manutenção e não é incluído no pacote Electron.
+O script valida a faixa `20–600 mg/dL` e ignora registros duplicados já existentes
+(`date`, `time`, `type_id` e `glucose`). Esse script é ferramenta de manutenção e
+não é incluído no pacote Electron.
 
 ## Testes
 

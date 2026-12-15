@@ -6,9 +6,9 @@ uma futura implantação web:
 
 | Componente | Tecnologia | Função |
 |---|---|---|
-| Aplicação principal | Python + Flet | Aplicação desktop recomendada |
-| Alternativa desktop | React + Electron | Interface desktop alternativa |
-| Backend da alternativa | Node.js + Express + SQLite | API usada pelo Electron e base para uma futura versão web |
+| Aplicação desktop oficial | Python + Flet | Aplicação desktop principal (`Sugar Control`) |
+| Base WebApp / alternativa local | React + Vite (+ Electron opcional) | Interface web em `client/` e base da futura versão web |
+| Backend / API | Node.js + Express + SQLite | API em `server/` usada pelo cliente React e base do futuro WebApp |
 
 As versões Flet e Electron **não partilham nem sincronizam automaticamente** os
 seus bancos de dados. Para transferir dados entre elas, use a importação ou
@@ -16,23 +16,28 @@ exportação de banco de dados.
 
 ## Aplicação principal: Python + Flet
 
-Requer Python e as dependências listadas em `requirements.txt`:
+Requer Python e as dependências listadas em `requirements.txt`. Recomenda-se usar
+o ambiente virtual `.venv` na raiz do projeto:
 
 ```powershell
-python -m pip install -r requirements.txt
-python sugar_control_flet.py
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe sugar_control_flet.py
 ```
 
-O Flet e o `flet-charts` estão fixados na mesma versão para manter a
-compatibilidade dos gráficos.
+O `flet`, `flet-charts`, `flet-desktop` e `flet-cli` devem permanecer fixados na
+mesma versão (`1.1.4`) para manter a compatibilidade dos gráficos e do empacotamento.
 
 ### Funcionalidades
 
-- Registo, consulta, edição e remoção de medições.
+- Registo, consulta, edição e remoção de medições (faixa válida de `20–600 mg/dL`,
+  com alerta de hipoglicemia unificado em `< 70 mg/dL`).
 - Visão geral limitada às cinco medições mais recentes e tela paginada de todos
-  os lançamentos.
+  os lançamentos (com ordenação por data, tipo ou glicemia).
 - Tendências diárias, semanais e mensais em ordem cronológica, com gráfico de
-  linha ou de barras e período personalizado.
+  linha ou de barras, além de distribuição por faixas e médias por tipo.
+- Relatórios PDF semanais e mensais multipágina com acentuação em português e
+  aviso de monitoramento pessoal.
 - Criação, restauração, importação e exportação de backups SQLite (`.db`).
 - Importação de planilhas Excel compatíveis (`.xlsx` e `.xlsm`) com a aba
   `Medicoes`; os dados começam na linha 2, com data, hora, tipo e glicemia nas
@@ -57,22 +62,24 @@ forçados podem impedir o backup automático.
 ### Testes e instalador Flet
 
 ```powershell
-python -m unittest -v test_sugar_control_flet.py test_excel_import.py
+.\.venv\Scripts\python.exe -m unittest -v test_sugar_control_flet.py test_excel_import.py
 ```
 
-Para criar o executável e o instalador, instale as dependências Python e o
-compilador NSIS e execute:
+Para criar o executável e o instalador, instale também as dependências de
+empacotamento no `.venv` (`flet-desktop==1.1.4`, `flet-cli==1.1.4` e `pyinstaller`)
+e o compilador NSIS, e execute:
 
 ```powershell
 .\build_installer.bat
 ```
 
-O script gera `Sugar Control.exe` e, quando o NSIS está disponível,
+O script prioriza automaticamente o `.venv\Scripts` do projeto e gera
+`Sugar Control.exe` e, quando o NSIS está disponível,
 `Sugar Control Setup 1.0.4.exe` na raiz do projeto. O instalador instala em
 `C:\Program Files\Sugar Control` e solicita elevação do Windows. Ele oferece
 atualização, reinstalação e desinstalação: atualizar/reinstalar preserva o
-banco em `%APPDATA%`; ao desinstalar, os dados são mantidos por padrão, com
-opção explícita para removê-los.
+banco em `%APPDATA%\Sugar Control`; ao desinstalar, os dados do usuário são
+mantidos por padrão, com opção explícita para removê-los.
 
 ## Alternativa desktop: Electron + React
 
@@ -114,14 +121,14 @@ token no código do frontend ou em arquivos versionados.
 Os testes Python e Node são independentes:
 
 ```powershell
-# Raiz do projeto
-python -m unittest -v test_sugar_control_flet.py test_excel_import.py
+# Raiz do projeto (usando o ambiente .venv)
+.\.venv\Scripts\python.exe -m unittest -v test_sugar_control_flet.py test_excel_import.py
 
 # API
 cd server
 npm test
 
-# Cliente Electron/React
+# Cliente React/Electron
 cd ..\client
 npm test
 ```
@@ -148,10 +155,11 @@ envie o token da API ao navegador.
 
 ## Dados e privacidade
 
-Medições de saúde e bancos SQLite são dados sensíveis. Os bancos, planilhas,
-executáveis e diretórios de build estão no `.gitignore`; confirme sempre o que
-será versionado antes de publicar alterações. Os backups SQLite não são
-criptografados.
+Medições de saúde e bancos SQLite são dados sensíveis. Este software destina-se
+apenas a monitoramento pessoal e não substitui aconselhamento médico profissional.
+O `.venv`, bancos, planilhas, executáveis e diretórios de build estão no
+`.gitignore`; confirme sempre o que será versionado antes de publicar
+alterações. Os backups SQLite não são criptografados.
 
 ## Estrutura principal
 
