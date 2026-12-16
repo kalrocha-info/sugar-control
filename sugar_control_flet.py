@@ -16,6 +16,7 @@ from flet_charts import (
 import sqlite3
 import json
 import os
+import math
 import shutil
 import sys
 from datetime import datetime, date, time, timedelta
@@ -195,13 +196,212 @@ def get_measurements(filters=None):
              "hba1c_estimated": r[5], "created_at": r[6], "type": r[7], "display_order": r[8]} for r in rows], total
 
 
+_MAX_DAYS_IN_MONTH = {
+    1: 31, 2: 29, 3: 31, 4: 30, 5: 31, 6: 30,
+    7: 31, 8: 31, 9: 30, 10: 31, 11: 30, 12: 31,
+}
+
+
+def format_date_br(value):
+    s = str(value or "").strip()
+    if not s:
+        return ""
+    if "/" in s and len(s) == 10:
+        return s
+    try:
+        return datetime.strptime(s[:10], "%Y-%m-%d").strftime("%d/%m/%Y")
+    except ValueError:
+        return s
+
+
+def parse_date_br_to_iso(value):
+    s = str(value or "").strip()
+    if not s:
+        raise ValueError("Data obrigatória. Informe no padrão dd/mm/aaaa.")
+    if len(s) != 10 or s[2] != "/" or s[5] != "/":
+        raise ValueError("Data fora do padrão dd/mm/aaaa (ex: 16/12/2026).")
+    parts = s.split("/")
+    if not all(p.isdigit() for p in parts):
+        raise ValueError("Data fora do padrão dd/mm/aaaa: digite apenas números.")
+    day, month, year = int(parts[0]), int(parts[1]), int(parts[2])
+    if year < 1900 or year > 2100:
+        raise ValueError("Ano inválido: informe um ano entre 1900 e 2100 (dd/mm/aaaa).")
+    try:
+        return date(year, month, day).isoformat()
+    except ValueError:
+        raise ValueError(f"Data inexistente no calendário: {s}. Verifique dia e mês (dd/mm/aaaa).")
+
+
+def validate_time_hhmm(value):
+    s = str(value or "").strip()
+    if not s:
+        raise ValueError("Hora obrigatória. Informe no padrão HH:mm.")
+    if len(s) != 5 or s[2] != ":":
+        raise ValueError("Hora fora do padrão HH:mm (ex: 08:30).")
+    hh_s, mm_s = s.split(":")
+    if not (hh_s.isdigit() and mm_s.isdigit()):
+        raise ValueError("Hora fora do padrão HH:mm: digite apenas números.")
+    hh, mm = int(hh_s), int(mm_s)
+    if hh > 23:
+        raise ValueError("Hora inválida: o valor da hora deve estar entre 00 e 23 (HH:mm).")
+    if mm > 59:
+        raise ValueError("Minuto inválido: os minutos devem estar entre 00 e 59 (HH:mm).")
+    return s
+
+
+def apply_date_mask(previous, raw):
+    prev = previous or ""
+    text = raw or ""
+    if text == prev:
+        return prev, None, False
+
+    # Allow deletions cleanly when no invalid characters were introduced
+    if len(text) < len(prev):
+        if all(c.isdigit() or c == "/" for c in text) and text.count("/") <= 2:
+            return text, None, False
+        return prev, "Data fora do padrão dd/mm/aaaa: digite apenas números.", True
+
+    if any(not (c.isdigit() or c == "/") for c in text):
+        return prev, "Data fora do padrão dd/mm/aaaa: apenas números são permitidos.", True
+
+    if text.count("/") > 2:
+        return prev, "Data fora do padrão dd/mm/aaaa: excesso de barras '/'.", True
+
+    if "/" not in text:
+        if len(text) > 8:
+            return prev, "Data fora do padrão dd/mm/aaaa: máximo de 8 dígitos.", True
+        day_s = text[:2]
+        month_s = text[2:4]
+        year_s = text[4:8]
+        err = _validate_date_parts(day_s, month_s, year_s)
+        if err:
+            return prev, err, True
+        if len(text) == 1:
+            return text, None, False
+        if len(text) == 2:
+            return f"{day_s}/", None, False
+        if len(text) == 3:
+            return f"{day_s}/{month_s}", None, False
+        if len(text) == 4:
+            return f"{day_s}/{month_s}/", None, False
+        return f"{day_s}/{month_s}/{year_s}", None, False
+
+    parts = text.split("/")
+    # Handle typing the first year digit immediately after deleting the 2nd slash (e.g. "16/12" + "2" -> "16/12/2")
+    if len(parts) == 2 and len(parts[0]) == 2 and len(parts[1]) == 3 and prev == f"{parts[0]}/{parts[1][:2]}":
+        parts = [parts[0], parts[1][:2], parts[1][2:]]
+
+    if len(parts) == 2:
+        day_s, month_s = parts[0], parts[1]
+        year_s = ""
+    else:
+        day_s, month_s, year_s = parts[0], parts[1], parts[2]
+
+    if len(day_s) > 2 or len(month_s) > 2 or len(year_s) > 4:
+        return prev, "Data fora do padrão dd/mm/aaaa: quantidade de dígitos inválida.", True
+
+    err = _validate_date_parts(day_s, month_s, year_s)
+    if err:
+        return prev, err, True
+
+    if len(parts) == 2 and len(day_s) == 2 and len(month_s) == 2:
+        return f"{day_s}/{month_s}/", None, False
+    if len(parts) == 2:
+        return f"{day_s}/{month_s}", None, False
+    return f"{day_s}/{month_s}/{year_s}", None, False
+
+
+def _validate_date_parts(day_s, month_s, year_s):
+    if len(day_s) == 1 and int(day_s) > 3:
+        return "Dia inválido: o primeiro dígito do dia deve ser 0, 1, 2 ou 3 (dd/mm/aaaa)."
+    if len(day_s) == 2:
+        day_val = int(day_s)
+        if day_val < 1 or day_val > 31:
+            return "Dia inválido: o dia deve estar entre 01 e 31 (dd/mm/aaaa)."
+    if len(month_s) == 1 and int(month_s) > 1:
+        return "Mês inválido: o primeiro dígito do mês deve ser 0 ou 1 (dd/mm/aaaa)."
+    if len(month_s) == 2:
+        month_val = int(month_s)
+        if month_val < 1 or month_val > 12:
+            return "Mês inválido: o mês deve estar entre 01 e 12 (dd/mm/aaaa)."
+    if len(day_s) == 2 and len(month_s) == 2:
+        day_val, month_val = int(day_s), int(month_s)
+        if day_val > _MAX_DAYS_IN_MONTH[month_val]:
+            return f"Dia {day_s} inválido para o mês {month_s} (dd/mm/aaaa)."
+    if len(day_s) == 2 and len(month_s) == 2 and len(year_s) == 4:
+        year_val = int(year_s)
+        if year_val < 1900 or year_val > 2100:
+            return "Ano inválido: informe um ano entre 1900 e 2100 (dd/mm/aaaa)."
+        try:
+            date(year_val, int(month_s), int(day_s))
+        except ValueError:
+            return f"Data inexistente no calendário: {day_s}/{month_s}/{year_s} (dd/mm/aaaa)."
+    return None
+
+
+def apply_time_mask(previous, raw):
+    prev = previous or ""
+    text = raw or ""
+    if text == prev:
+        return prev, None, False
+
+    if len(text) < len(prev):
+        if all(c.isdigit() or c == ":" for c in text) and text.count(":") <= 1:
+            return text, None, False
+        return prev, "Hora fora do padrão HH:mm: digite apenas números.", True
+
+    if any(not (c.isdigit() or c == ":") for c in text):
+        return prev, "Hora fora do padrão HH:mm: apenas números são permitidos.", True
+
+    if text.count(":") > 1:
+        return prev, "Hora fora do padrão HH:mm: excesso de ':'.", True
+
+    if ":" not in text:
+        if len(text) > 4:
+            return prev, "Hora fora do padrão HH:mm: máximo de 4 dígitos.", True
+        h_s = text[:2]
+        m_s = text[2:4]
+        err = _validate_time_parts(h_s, m_s)
+        if err:
+            return prev, err, True
+        if len(text) == 1:
+            return text, None, False
+        if len(text) == 2:
+            return f"{h_s}:", None, False
+        return f"{h_s}:{m_s}", None, False
+
+    h_s, m_s = text.split(":")
+    if len(h_s) > 2 or len(m_s) > 2:
+        return prev, "Hora fora do padrão HH:mm: use 2 dígitos para hora e 2 para minuto.", True
+
+    err = _validate_time_parts(h_s, m_s)
+    if err:
+        return prev, err, True
+    return f"{h_s}:{m_s}", None, False
+
+
+def _validate_time_parts(h_s, m_s):
+    if len(h_s) == 1 and int(h_s) > 2:
+        return "Hora inválida: o primeiro dígito da hora deve ser 0, 1 ou 2 (00–23)."
+    if len(h_s) == 2 and int(h_s) > 23:
+        return "Hora inválida: a hora deve estar entre 00 e 23 (HH:mm)."
+    if len(m_s) >= 1 and int(m_s[0]) > 5:
+        return "Minuto inválido: o primeiro dígito dos minutos deve ser de 0 a 5 (00–59)."
+    if len(m_s) == 2 and int(m_s) > 59:
+        return "Minuto inválido: os minutos devem estar entre 00 e 59 (HH:mm)."
+    return None
+
+
 def _validate_measurement(data):
     date_s = str(data.get("date", "")).strip()
     time_s = str(data.get("time", "")).strip()
-    try:
-        datetime.strptime(date_s, "%Y-%m-%d")
-    except ValueError:
-        raise ValueError("Data inválida. Use o formato AAAA-MM-DD.")
+    if "/" in date_s:
+        date_s = parse_date_br_to_iso(date_s)
+    else:
+        try:
+            datetime.strptime(date_s, "%Y-%m-%d")
+        except ValueError:
+            raise ValueError("Data inválida. Use o formato dd/mm/aaaa.")
     time_fmt = "%H:%M" if len(time_s) == 5 else "%H:%M:%S" if len(time_s) == 8 else None
     if time_fmt is None:
         raise ValueError("Hora inválida. Use o formato HH:MM.")
@@ -617,11 +817,25 @@ def get_summary(filters=None):
     finally:
         conn.close()
 
+    total_count = general[0] or 0
+    days_with_measurements = len(trends)
+    avg_measurements_per_day = (
+        round(total_count / days_with_measurements, 1) if days_with_measurements else 0
+    )
+    avg_daily_glucose = (
+        round(sum(r[1] for r in trends) / days_with_measurements, 1)
+        if days_with_measurements
+        else 0
+    )
+
     return {
-        "total": general[0], "avg_glucose": round(avg_glucose, 1),
+        "total": total_count, "avg_glucose": round(avg_glucose, 1),
+        "days_with_measurements": days_with_measurements,
+        "avg_measurements_per_day": avg_measurements_per_day,
+        "avg_daily_glucose": avg_daily_glucose,
         "min_glucose": general[2], "max_glucose": general[3],
         "hba1c_estimated": hba1c, "is_diabetic": is_diabetic,
-        "pct_in_target": round(in_target / general[0] * 100) if general[0] else 0,
+        "pct_in_target": round(in_target / total_count * 100) if total_count else 0,
         "alerts": alerts, "last_measurement": last,
         "by_type": [{"type": r[0], "count": r[1], "avg_glucose": round(r[2], 1), "min_glucose": r[3], "max_glucose": r[4]} for r in by_type],
         "trends": [{"period": r[0], "avg_glucose": round(r[1], 1), "count": r[2]} for r in trends],
@@ -903,27 +1117,156 @@ class SugarControlApp:
             ], expand=True)
         )
     
+    @staticmethod
+    def _safe_update(control):
+        if control is None:
+            return
+        try:
+            if control.page is not None:
+                control.update()
+        except RuntimeError:
+            pass
+
+    def _set_masked_value(self, field, value):
+        val = value or ""
+        field.value = val
+        field.error = None
+        if isinstance(field.data, dict):
+            field.data["last"] = val
+
+    def _make_masked_field(
+        self,
+        label,
+        hint_text,
+        initial_value,
+        mask_fn,
+        validator_fn,
+        width=150,
+        dense=False,
+        required=True,
+        on_valid_change=None,
+    ):
+        state = {"last": initial_value or ""}
+        field = ft.TextField(
+            label=label,
+            hint_text=hint_text,
+            value=state["last"],
+            width=width,
+            dense=dense,
+            keyboard_type=ft.KeyboardType.DATETIME,
+            data=state,
+        )
+
+        def handle_change(_e):
+            prev = state["last"]
+            raw = field.value or ""
+            new_val, err, blocked = mask_fn(prev, raw)
+            if blocked:
+                field.value = prev
+                field.error = err
+                field.selection = ft.TextSelection(base_offset=len(prev), extent_offset=len(prev))
+                self._safe_update(field)
+                self._toast(err, ft.Colors.RED)
+                return
+
+            state["last"] = new_val
+            field.value = new_val
+            field.error = None
+            if new_val != raw:
+                field.selection = ft.TextSelection(base_offset=len(new_val), extent_offset=len(new_val))
+            self._safe_update(field)
+            if on_valid_change is not None:
+                on_valid_change(new_val)
+
+        def handle_blur(_e):
+            val = (field.value or "").strip()
+            if not val and not required:
+                if field.error:
+                    field.error = None
+                    self._safe_update(field)
+                return
+            try:
+                validator_fn(val)
+                if field.error:
+                    field.error = None
+                    self._safe_update(field)
+            except ValueError as ex:
+                field.error = str(ex)
+                self._safe_update(field)
+                self._toast(str(ex), ft.Colors.RED)
+
+        field.on_change = handle_change
+        field.on_blur = handle_blur
+        return field
+
     def build_date_picker(self):
-        self.date_from = ft.TextField(label="De", width=120, value="", 
-                                       on_change=lambda e: self.on_date_change(), dense=True)
-        self.date_to = ft.TextField(label="Até", width=120, value="", 
-                                     on_change=lambda e: self.on_date_change(), dense=True)
-        
+        self.date_single = self._make_masked_field(
+            label="Dia (1 dia)",
+            hint_text="dd/mm/aaaa",
+            initial_value="",
+            mask_fn=apply_date_mask,
+            validator_fn=parse_date_br_to_iso,
+            width=145,
+            dense=True,
+            required=False,
+            on_valid_change=self.on_single_date_change,
+        )
+        self.date_from = self._make_masked_field(
+            label="De",
+            hint_text="dd/mm/aaaa",
+            initial_value="",
+            mask_fn=apply_date_mask,
+            validator_fn=parse_date_br_to_iso,
+            width=135,
+            dense=True,
+            required=False,
+            on_valid_change=lambda _v: self.on_date_change(),
+        )
+        self.date_to = self._make_masked_field(
+            label="Até",
+            hint_text="dd/mm/aaaa",
+            initial_value="",
+            mask_fn=apply_date_mask,
+            validator_fn=parse_date_br_to_iso,
+            width=135,
+            dense=True,
+            required=False,
+            on_valid_change=lambda _v: self.on_date_change(),
+        )
+
         presets = ft.Row([
+            ft.TextButton("Hoje", on_click=lambda e: self.set_preset_today()),
             ft.TextButton("7d", on_click=lambda e: self.set_preset(7)),
             ft.TextButton("30d", on_click=lambda e: self.set_preset(30)),
             ft.TextButton("90d", on_click=lambda e: self.set_preset(90)),
             ft.TextButton("Mês", on_click=lambda e: self.set_preset_month()),
-        ], spacing=5)
-        
+            ft.TextButton("Limpar", on_click=lambda e: self.clear_date_filters()),
+        ], spacing=2)
+
         return ft.Column([
-            ft.Row([self.date_from, self.date_to], spacing=10),
+            ft.Row([self.date_single, self.date_from, self.date_to], spacing=8),
             presets,
-        ], spacing=5, tight=True)
-    
+        ], spacing=4, tight=True)
+
     def build_form(self):
-        self.form_date = ft.TextField(label="Data", value=date.today().isoformat(), width=150)
-        self.form_time = ft.TextField(label="Hora", value=datetime.now().strftime("%H:%M"), width=120)
+        self.form_date = self._make_masked_field(
+            label="Data",
+            hint_text="dd/mm/aaaa",
+            initial_value=date.today().strftime("%d/%m/%Y"),
+            mask_fn=apply_date_mask,
+            validator_fn=parse_date_br_to_iso,
+            width=170,
+            required=True,
+        )
+        self.form_time = self._make_masked_field(
+            label="Hora",
+            hint_text="HH:mm",
+            initial_value=datetime.now().strftime("%H:%M"),
+            mask_fn=apply_time_mask,
+            validator_fn=validate_time_hhmm,
+            width=130,
+            required=True,
+        )
         self.form_type = ft.Dropdown(
             label="Tipo", width=200,
             options=[ft.DropdownOption(key=t["name"], text=t["name"]) for t in self.types],
@@ -1008,7 +1351,8 @@ class SugarControlApp:
         ], expand=True)
     
     def _toast(self, text, color):
-        self.page.show_dialog(ft.SnackBar(ft.Text(text), bgcolor=color))
+        if getattr(self, "page", None):
+            self.page.show_dialog(ft.SnackBar(ft.Text(text), bgcolor=color, duration=2800))
 
     def _render_tab_bar(self):
         controls = []
@@ -1080,7 +1424,7 @@ class SugarControlApp:
         else:
             labels = self._trend_axis_labels(data)
             values = [item["avg_glucose"] for item in data]
-            max_y = max(values) * 1.15 or 1
+            max_y, left_axis = self._build_left_axis(values)
             chart_axis = ChartAxis(labels=labels, label_size=36)
             if self.trend_chart_type == "bar":
                 chart = BarChart(
@@ -1100,7 +1444,7 @@ class SugarControlApp:
                         for index, (item, value) in enumerate(zip(data, values))
                     ],
                     bottom_axis=chart_axis,
-                    left_axis=ChartAxis(show_min=True, show_max=True),
+                    left_axis=left_axis,
                     min_y=0,
                     max_y=max_y,
                     horizontal_grid_lines=None,
@@ -1129,7 +1473,7 @@ class SugarControlApp:
                         )
                     ],
                     bottom_axis=chart_axis,
-                    left_axis=ChartAxis(show_min=True, show_max=True),
+                    left_axis=left_axis,
                     min_x=0,
                     max_x=max(len(data) - 1, 1),
                     min_y=0,
@@ -1142,6 +1486,45 @@ class SugarControlApp:
             ft.Row([interval_dropdown, chart_type_dropdown], wrap=True),
             chart,
         ], expand=True, spacing=12)
+
+    @staticmethod
+    def _build_left_axis(values):
+        raw_max = max(values) * 1.15 if values else 100
+        if raw_max <= 0:
+            raw_max = 100
+        if raw_max <= 100:
+            step = 20
+        elif raw_max <= 250:
+            step = 50
+        else:
+            step = 100
+        max_y = max(step, math.ceil(raw_max / step) * step)
+        ticks = list(range(0, int(max_y) + 1, step))
+        axis_labels = [
+            ChartAxisLabel(
+                value=tick,
+                label=ft.Container(
+                    content=ft.Text(
+                        f"{tick}",
+                        size=11,
+                        no_wrap=True,
+                        max_lines=1,
+                        text_align=ft.TextAlign.RIGHT,
+                        color=ft.Colors.GREY_700,
+                    ),
+                    alignment=ft.Alignment.CENTER_RIGHT,
+                    padding=ft.Padding(0, 0, 6, 0),
+                ),
+            )
+            for tick in ticks
+        ]
+        return max_y, ChartAxis(
+            labels=axis_labels,
+            label_size=56,
+            label_spacing=step,
+            show_min=True,
+            show_max=True,
+        )
 
     @staticmethod
     def _trend_axis_labels(data):
@@ -1245,6 +1628,13 @@ class SugarControlApp:
         cards = [
             self.metric_card("Total", str(s["total"])),
             self.metric_card("Média", f'{s["avg_glucose"]} mg/dL'),
+            self.metric_card("Dias com Medições", str(s.get("days_with_measurements", 0))),
+            self.metric_card("Média Medições/Dia", f'{s.get("avg_measurements_per_day", 0)}'),
+            self.metric_card(
+                "Média Glicemia/Dia",
+                f'{s.get("avg_daily_glucose", 0)} mg/dL',
+                subtitle="Média das médias diárias",
+            ),
             self.metric_card("HbA1c", f'{s["hba1c_estimated"]}%' if s["hba1c_estimated"] else "—", 
                             subtitle=f"{'Diabético' if s['is_diabetic'] else 'Normal'}" if s["hba1c_estimated"] else None),
             self.metric_card("% no Alvo", f'{s["pct_in_target"]}%'),
@@ -1293,7 +1683,7 @@ class SugarControlApp:
                     ft.Text(data["value"], size=24, weight=ft.FontWeight.BOLD),
                     ft.Text(data["subtitle"], size=11, color=ft.Colors.GREY_500) if data.get("subtitle") else ft.Container(),
                 ], spacing=4, tight=True),
-                padding=20, width=280,
+                padding=16, width=265,
             ), elevation=2
         )
     
@@ -1309,7 +1699,7 @@ class SugarControlApp:
                         bgcolor=ft.Colors.BLUE_600, padding=ft.Padding(8, 4, 8, 4), border_radius=12,
                     ),
                     ft.Column([
-                        ft.Text(f'{m["date"]} {m["time"][:5]}', size=14, weight=ft.FontWeight.BOLD),
+                        ft.Text(f'{format_date_br(m["date"])} {m["time"][:5]}', size=14, weight=ft.FontWeight.BOLD),
                         ft.Text(f'HbA1c est: {m["hba1c_estimated"]}%', size=11, color=ft.Colors.GREY_600),
                     ], spacing=2, expand=True),
                     ft.Column([
@@ -1359,43 +1749,143 @@ class SugarControlApp:
         self.measurement_offset = 0
         self.load_data()
 
-    def on_date_change(self):
-        self.current_filters["from"] = self.date_from.value or None
-        self.current_filters["to"] = self.date_to.value or None
+    def on_single_date_change(self, raw_value=None):
+        val = (self.date_single.value if raw_value is None else raw_value or "").strip()
+        if not val:
+            if not (self.date_from.value or "").strip() and not (self.date_to.value or "").strip():
+                self.current_filters["from"] = None
+                self.current_filters["to"] = None
+                self.measurement_offset = 0
+                self.load_data()
+            else:
+                self.on_date_change()
+            return
+        if len(val) < 10:
+            return
+        try:
+            iso = parse_date_br_to_iso(val)
+        except ValueError as ex:
+            self.date_single.error = str(ex)
+            self._safe_update(self.date_single)
+            self._toast(str(ex), ft.Colors.RED)
+            return
+        self._set_masked_value(self.date_from, "")
+        self._set_masked_value(self.date_to, "")
+        self._safe_update(self.date_from)
+        self._safe_update(self.date_to)
+        self.current_filters["from"] = iso
+        self.current_filters["to"] = iso
         self.measurement_offset = 0
         self.load_data()
-    
+
+    def on_date_change(self):
+        from_raw = (self.date_from.value or "").strip()
+        to_raw = (self.date_to.value or "").strip()
+        if (from_raw and len(from_raw) < 10) or (to_raw and len(to_raw) < 10):
+            return
+        try:
+            from_iso = parse_date_br_to_iso(from_raw) if from_raw else None
+        except ValueError as ex:
+            self.date_from.error = str(ex)
+            self._safe_update(self.date_from)
+            self._toast(str(ex), ft.Colors.RED)
+            return
+        try:
+            to_iso = parse_date_br_to_iso(to_raw) if to_raw else None
+        except ValueError as ex:
+            self.date_to.error = str(ex)
+            self._safe_update(self.date_to)
+            self._toast(str(ex), ft.Colors.RED)
+            return
+        if from_iso and to_iso and from_iso > to_iso:
+            msg = "A data inicial ('De') não pode ser posterior à data final ('Até')."
+            self.date_from.error = "Data inicial > final"
+            self._safe_update(self.date_from)
+            self._toast(msg, ft.Colors.RED)
+            return
+
+        if from_iso or to_iso:
+            self._set_masked_value(self.date_single, "")
+            self._safe_update(self.date_single)
+        elif (self.date_single.value or "").strip() and len(self.date_single.value.strip()) == 10:
+            # Keep active single-day filter if range fields are both empty
+            return
+
+        self.current_filters["from"] = from_iso
+        self.current_filters["to"] = to_iso
+        self.measurement_offset = 0
+        self.load_data()
+
+    def set_preset_today(self):
+        today_br = date.today().strftime("%d/%m/%Y")
+        self._set_masked_value(self.date_single, today_br)
+        self._safe_update(self.date_single)
+        self.on_single_date_change(today_br)
+
     def set_preset(self, days):
         today = date.today()
-        self.date_from.value = (today - timedelta(days=days)).isoformat()
-        self.date_to.value = today.isoformat()
+        self._set_masked_value(self.date_single, "")
+        self._set_masked_value(self.date_from, (today - timedelta(days=days)).strftime("%d/%m/%Y"))
+        self._set_masked_value(self.date_to, today.strftime("%d/%m/%Y"))
         self.on_date_change()
-    
+
     def set_preset_month(self):
         today = date.today()
-        self.date_from.value = date(today.year, today.month, 1).isoformat()
-        self.date_to.value = today.isoformat()
+        self._set_masked_value(self.date_single, "")
+        self._set_masked_value(self.date_from, date(today.year, today.month, 1).strftime("%d/%m/%Y"))
+        self._set_masked_value(self.date_to, today.strftime("%d/%m/%Y"))
         self.on_date_change()
-    
+
+    def clear_date_filters(self):
+        self._set_masked_value(self.date_single, "")
+        self._set_masked_value(self.date_from, "")
+        self._set_masked_value(self.date_to, "")
+        for ctrl in (self.date_single, self.date_from, self.date_to):
+            self._safe_update(ctrl)
+        self.current_filters["from"] = None
+        self.current_filters["to"] = None
+        self.measurement_offset = 0
+        self.load_data()
+
     def toggle_form(self):
         self.show_form = not self.show_form
+        if self.show_form:
+            self._set_masked_value(self.form_date, date.today().strftime("%d/%m/%Y"))
+            self._set_masked_value(self.form_time, datetime.now().strftime("%H:%M"))
+            self.form_glucose.error = None
         self.form_container.visible = self.show_form
         self.form_container.offset = ft.Offset(0, 0) if self.show_form else ft.Offset(0, -0.1)
         self.form_container.opacity = 1 if self.show_form else 0
-        self.form_container.update()
-    
+        self._safe_update(self.form_container)
+
     def save_measurement(self, e):
         try:
+            date_iso = parse_date_br_to_iso(self.form_date.value)
+        except ValueError as ex:
+            self.form_date.error = str(ex)
+            self._safe_update(self.form_date)
+            self._toast(str(ex), ft.Colors.RED)
+            return
+
+        try:
+            time_val = validate_time_hhmm(self.form_time.value)
+        except ValueError as ex:
+            self.form_time.error = str(ex)
+            self._safe_update(self.form_time)
+            self._toast(str(ex), ft.Colors.RED)
+            return
+
+        try:
             data = {
-                "date": self.form_date.value,
-                "time": self.form_time.value,
+                "date": date_iso,
+                "time": time_val,
                 "type": self.form_type.value,
                 "glucose": self.form_glucose.value,
                 "notes": self.form_notes.value or "",
             }
             create_measurement(data)
-            self.form_date.value = date.today().isoformat()
-            self.form_time.value = datetime.now().strftime("%H:%M")
+            self._set_masked_value(self.form_date, date.today().strftime("%d/%m/%Y"))
+            self._set_masked_value(self.form_time, datetime.now().strftime("%H:%M"))
             self.form_glucose.value = ""
             self.form_notes.value = ""
             self.toggle_form()
@@ -1405,8 +1895,24 @@ class SugarControlApp:
             self._toast(f"Erro: {ex}", ft.Colors.RED)
 
     def edit_measurement(self, measurement):
-        date_field = ft.TextField(label="Data", value=measurement["date"], width=150)
-        time_field = ft.TextField(label="Hora", value=measurement["time"][:5], width=120)
+        date_field = self._make_masked_field(
+            label="Data",
+            hint_text="dd/mm/aaaa",
+            initial_value=format_date_br(measurement["date"]),
+            mask_fn=apply_date_mask,
+            validator_fn=parse_date_br_to_iso,
+            width=165,
+            required=True,
+        )
+        time_field = self._make_masked_field(
+            label="Hora",
+            hint_text="HH:mm",
+            initial_value=measurement["time"][:5],
+            mask_fn=apply_time_mask,
+            validator_fn=validate_time_hhmm,
+            width=130,
+            required=True,
+        )
         type_field = ft.Dropdown(
             label="Tipo",
             value=measurement["type"],
@@ -1417,6 +1923,7 @@ class SugarControlApp:
             label="Glicemia (mg/dL)",
             value=str(measurement["glucose"]),
             width=150,
+            input_filter=ft.NumbersOnlyInputFilter(),
         )
         notes_field = ft.TextField(
             label="Observações",
@@ -1432,9 +1939,25 @@ class SugarControlApp:
 
         def save_edit(_e):
             try:
+                date_iso = parse_date_br_to_iso(date_field.value)
+            except ValueError as ex:
+                date_field.error = str(ex)
+                self._safe_update(date_field)
+                self._toast(str(ex), ft.Colors.RED)
+                return
+
+            try:
+                time_val = validate_time_hhmm(time_field.value)
+            except ValueError as ex:
+                time_field.error = str(ex)
+                self._safe_update(time_field)
+                self._toast(str(ex), ft.Colors.RED)
+                return
+
+            try:
                 update_measurement(measurement["id"], {
-                    "date": date_field.value,
-                    "time": time_field.value,
+                    "date": date_iso,
+                    "time": time_val,
                     "type": type_field.value,
                     "glucose": glucose_field.value,
                     "notes": notes_field.value or "",

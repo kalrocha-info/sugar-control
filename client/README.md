@@ -41,7 +41,7 @@ Os artefatos do Electron são gravados em `client/dist-electron/`.
 
 ## Arquitetura e segurança
 
-- `src/`: interface React.
+- `src/`: interface React (com máscaras `dd/mm/aaaa` e `HH:mm`, filtro de 1 dia e cards de métricas diárias).
 - `electron/main.cjs`: processo principal, janelas, IPC e ciclo de vida.
 - `electron/preload.js`: ponte controlada entre a interface e recursos nativos.
 - `../server/src/`: API Express e acesso SQLite.

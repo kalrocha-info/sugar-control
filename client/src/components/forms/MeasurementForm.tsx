@@ -1,35 +1,85 @@
 import { useState } from 'react';
-import type { MeasurementType } from '../../lib/api';
+import type { Measurement, MeasurementType } from '../../lib/api';
 import { fetchJson } from '../../lib/api';
 import { toLocalDateString, toLocalTimeString } from '../../lib/utils';
+import {
+  applyDateMask,
+  applyTimeMask,
+  formatIsoToBrDate,
+  getBrDateError,
+  getTimeError,
+  parseBrDateToIso,
+} from '../../lib/dateTimeMask';
 
 interface MeasurementFormProps {
   types: MeasurementType[];
   onSuccess: () => void;
   initialDate?: string;
   initialTime?: string;
+  measurement?: Measurement | null;
+  onCancel?: () => void;
 }
 
-export function MeasurementForm({ types, onSuccess, initialDate, initialTime }: MeasurementFormProps) {
+export function MeasurementForm({
+  types,
+  onSuccess,
+  initialDate,
+  initialTime,
+  measurement,
+  onCancel,
+}: MeasurementFormProps) {
+  const isEditing = Boolean(measurement);
   const [formData, setFormData] = useState(() => ({
-    date: initialDate || toLocalDateString(),
-    time: initialTime || toLocalTimeString(),
-    type: types[0]?.name || '',
-    glucose: '',
-    notes: '',
+    date: formatIsoToBrDate(measurement?.date || initialDate || toLocalDateString()),
+    time: measurement?.time ? measurement.time.slice(0, 5) : initialTime || toLocalTimeString(),
+    type: measurement?.type || types[0]?.name || '',
+    glucose: measurement ? String(measurement.glucose) : '',
+    notes: measurement?.notes || '',
   }));
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
 
+  const handleDateChange = (raw: string) => {
+    const res = applyDateMask(formData.date, raw);
+    if (res.blocked) {
+      setErrors(prev => ({ ...prev, date: res.error || 'Data fora do padrão dd/mm/aaaa.' }));
+      return;
+    }
+    setFormData(prev => ({ ...prev, date: res.value }));
+    setErrors(prev => {
+      const next = { ...prev };
+      delete next.date;
+      return next;
+    });
+  };
+
+  const handleTimeChange = (raw: string) => {
+    const res = applyTimeMask(formData.time, raw);
+    if (res.blocked) {
+      setErrors(prev => ({ ...prev, time: res.error || 'Hora fora do padrão HH:mm.' }));
+      return;
+    }
+    setFormData(prev => ({ ...prev, time: res.value }));
+    setErrors(prev => {
+      const next = { ...prev };
+      delete next.time;
+      return next;
+    });
+  };
+
   const validate = () => {
     const newErrors: Record<string, string> = {};
-    if (!formData.date) newErrors.date = 'Data é obrigatória';
-    if (!formData.time) newErrors.time = 'Hora é obrigatória';
+    const dateErr = getBrDateError(formData.date);
+    if (dateErr) newErrors.date = dateErr;
+    const timeErr = getTimeError(formData.time);
+    if (timeErr) newErrors.time = timeErr;
     if (!formData.type) newErrors.type = 'Tipo é obrigatório';
     if (!formData.glucose) newErrors.glucose = 'Glicemia é obrigatória';
     else {
       const val = Number(formData.glucose);
-      if (val < 20 || val > 600) newErrors.glucose = 'Valor deve estar entre 20 e 600 mg/dL';
+      if (!Number.isInteger(val) || val < 20 || val > 600) {
+        newErrors.glucose = 'Valor deve ser inteiro entre 20 e 600 mg/dL';
+      }
     }
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
@@ -39,12 +89,15 @@ export function MeasurementForm({ types, onSuccess, initialDate, initialTime }: 
     e.preventDefault();
     if (!validate()) return;
 
+    const isoDate = parseBrDateToIso(formData.date);
+    if (!isoDate) return;
+
     setLoading(true);
     try {
-      await fetchJson('/measurements', {
-        method: 'POST',
+      await fetchJson(isEditing && measurement ? `/measurements/${measurement.id}` : '/measurements', {
+        method: isEditing ? 'PUT' : 'POST',
         body: JSON.stringify({
-          date: formData.date,
+          date: isoDate,
           time: formData.time,
           type: formData.type,
           glucose: Number(formData.glucose),
@@ -52,12 +105,15 @@ export function MeasurementForm({ types, onSuccess, initialDate, initialTime }: 
         }),
       });
       onSuccess();
-      setFormData(prev => ({
-        ...prev,
-        glucose: '',
-        notes: '',
-        time: toLocalTimeString(),
-      }));
+      if (!isEditing) {
+        setFormData(prev => ({
+          ...prev,
+          date: formatIsoToBrDate(toLocalDateString()),
+          time: toLocalTimeString(),
+          glucose: '',
+          notes: '',
+        }));
+      }
     } catch (err) {
       setErrors({ submit: err instanceof Error ? err.message : 'Erro ao salvar' });
     } finally {
@@ -67,7 +123,20 @@ export function MeasurementForm({ types, onSuccess, initialDate, initialTime }: 
 
   return (
     <form onSubmit={handleSubmit} className="bg-white rounded-xl border border-gray-200 p-5 shadow-sm space-y-4">
-      <h2 className="text-lg font-semibold text-gray-900">Nova Medição</h2>
+      <div className="flex items-center justify-between">
+        <h2 className="text-lg font-semibold text-gray-900">
+          {isEditing ? 'Editar Medição' : 'Nova Medição'}
+        </h2>
+        {onCancel && (
+          <button
+            type="button"
+            onClick={onCancel}
+            className="text-sm text-gray-500 hover:text-gray-700"
+          >
+            Cancelar
+          </button>
+        )}
+      </div>
 
       {errors.submit && (
         <div className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg p-3">{errors.submit}</div>
@@ -75,25 +144,41 @@ export function MeasurementForm({ types, onSuccess, initialDate, initialTime }: 
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">Data</label>
+          <label className="block text-sm font-medium text-gray-700 mb-1">Data (dd/mm/aaaa)</label>
           <input
-            type="date"
+            type="text"
+            inputMode="numeric"
+            placeholder="dd/mm/aaaa"
             value={formData.date}
-            onChange={e => setFormData(prev => ({ ...prev, date: e.target.value }))}
-            className={`w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 ${errors.date ? 'border-red-500' : ''}`}
+            onChange={e => handleDateChange(e.target.value)}
+            onBlur={() => {
+              const err = getBrDateError(formData.date);
+              if (err) setErrors(prev => ({ ...prev, date: err }));
+            }}
+            className={`w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 ${errors.date ? 'border-red-500 bg-red-50' : ''}`}
           />
-          {errors.date && <p className="mt-1 text-xs text-red-600">{errors.date}</p>}
+          {errors.date && (
+            <p role="alert" className="mt-1 text-xs text-red-600 font-medium">{errors.date}</p>
+          )}
         </div>
 
         <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">Hora</label>
+          <label className="block text-sm font-medium text-gray-700 mb-1">Hora (HH:mm)</label>
           <input
-            type="time"
+            type="text"
+            inputMode="numeric"
+            placeholder="HH:mm"
             value={formData.time}
-            onChange={e => setFormData(prev => ({ ...prev, time: e.target.value }))}
-            className={`w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 ${errors.time ? 'border-red-500' : ''}`}
+            onChange={e => handleTimeChange(e.target.value)}
+            onBlur={() => {
+              const err = getTimeError(formData.time);
+              if (err) setErrors(prev => ({ ...prev, time: err }));
+            }}
+            className={`w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 ${errors.time ? 'border-red-500 bg-red-50' : ''}`}
           />
-          {errors.time && <p className="mt-1 text-xs text-red-600">{errors.time}</p>}
+          {errors.time && (
+            <p role="alert" className="mt-1 text-xs text-red-600 font-medium">{errors.time}</p>
+          )}
         </div>
       </div>
 

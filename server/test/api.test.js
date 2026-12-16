@@ -149,7 +149,11 @@ test('rejects invalid database file during import without overwriting active db'
 test('returns dashboard summary and trend data', async () => {
   const summary = await authorizedFetch(`${baseUrl}/dashboard/summary?from=2026-12-01&to=2026-12-31`);
   assert.equal(summary.status, 200);
-  assert.equal(typeof (await summary.json()).total, 'number');
+  const summaryJson = await summary.json();
+  assert.equal(typeof summaryJson.total, 'number');
+  assert.equal(typeof summaryJson.days_with_measurements, 'number');
+  assert.equal(typeof summaryJson.avg_measurements_per_day, 'number');
+  assert.equal(typeof summaryJson.avg_daily_glucose, 'number');
 
   const trends = await authorizedFetch(`${baseUrl}/dashboard/trends?from=2026-12-01&to=2026-12-31&interval=day`);
   assert.equal(trends.status, 200);

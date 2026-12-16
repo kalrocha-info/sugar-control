@@ -1,12 +1,14 @@
-; Sugar Control - machine-wide NSIS installer
-; Build: makensis sugar_control_installer.nsi
+﻿; Sugar Control - machine-wide NSIS installer
+; Build: makensis /INPUTCHARSET UTF8 sugar_control_installer.nsi
+
+Unicode true
 
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 !include "nsDialogs.nsh"
 
 !define APP_NAME "Sugar Control"
-!define APP_VERSION "1.0.4"
+!define APP_VERSION "1.0.5"
 !define APP_PUBLISHER "CASR-Solutions"
 !define APP_EXE "Sugar Control.exe"
 !define INSTALL_DIR "$PROGRAMFILES64\Sugar Control"
@@ -73,23 +75,23 @@ Function InstallActionPageCreate
     nsDialogs::Create 1018
     Pop $0
 
-    ${NSD_CreateRadioButton} 20 18 100% 14u "Atualizar instalação (manter o banco de dados)"
+    ${NSD_CreateRadioButton} 12u 4u 276u 12u "Atualizar instalação (manter o banco de dados)"
     Pop $UpdateRadio
     ${NSD_OnClick} $UpdateRadio SetUpdateAction
 
-    ${NSD_CreateRadioButton} 20 45 100% 14u "Reinstalar do zero (manter o banco de dados)"
+    ${NSD_CreateRadioButton} 12u 20u 276u 12u "Reinstalar do zero (manter o banco de dados)"
     Pop $FreshRadio
     ${NSD_OnClick} $FreshRadio SetFreshAction
 
-    ${NSD_CreateRadioButton} 20 72 100% 14u "Remover / desinstalar o programa"
+    ${NSD_CreateRadioButton} 12u 36u 276u 12u "Remover / desinstalar o programa"
     Pop $RemoveRadio
     ${NSD_OnClick} $RemoveRadio SetRemoveAction
 
-    ${NSD_CreateLabel} 20 105 100% 42u ""
+    ${NSD_CreateLabel} 12u 54u 276u 26u ""
     Pop $ActionInfo
     Call UpdateActionInfo
 
-    ${NSD_CreateCheckbox} 20 153 100% 28u "Ao desinstalar, remover também o banco e os backups do usuário"
+    ${NSD_CreateCheckbox} 12u 84u 276u 14u "Ao desinstalar, remover também o banco e os backups do usuário"
     Pop $RemoveDataCheckbox
 
     ${If} $InstallType == ${INSTALL_TYPE_UPDATE}
@@ -101,7 +103,7 @@ Function InstallActionPageCreate
     ${EndIf}
 
     ${If} $PreviousInstall != ""
-        ${NSD_CreateLabel} 20 190 100% 50u "Instalação existente detectada em: $PreviousInstall. Atualizar ou reinstalar substituirá os arquivos do programa sem alterar o banco em %APPDATA%\Sugar Control."
+        ${NSD_CreateLabel} 12u 102u 276u 34u "Instalação existente detectada em: $PreviousInstall. Atualizar ou reinstalar substituirá os arquivos do programa sem alterar o banco em %APPDATA%\Sugar Control."
         Pop $0
     ${EndIf}
 
@@ -187,9 +189,9 @@ Function UninstallDataPageCreate
     nsDialogs::Create 1018
     Pop $0
 
-    ${NSD_CreateLabel} 20 25 100% 38u "Atualizar ou reinstalar mantém o banco. Ao desinstalar, os dados em %APPDATA%\Sugar Control também são mantidos por padrão."
+    ${NSD_CreateLabel} 12u 16u 276u 32u "Atualizar ou reinstalar mantém o banco. Ao desinstalar, os dados em %APPDATA%\Sugar Control também são mantidos por padrão."
     Pop $0
-    ${NSD_CreateCheckbox} 20 75 100% 30u "Remover também o banco de dados, backups e configurações"
+    ${NSD_CreateCheckbox} 12u 56u 276u 16u "Remover também o banco de dados, backups e configurações"
     Pop $RemoveDataCheckbox
     nsDialogs::Show
 FunctionEnd

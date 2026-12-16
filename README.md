@@ -32,10 +32,18 @@ mesma versão (`1.1.4`) para manter a compatibilidade dos gráficos e do empacot
 
 - Registo, consulta, edição e remoção de medições (faixa válida de `20–600 mg/dL`,
   com alerta de hipoglicemia unificado em `< 70 mg/dL`).
-- Visão geral limitada às cinco medições mais recentes e tela paginada de todos
-  os lançamentos (com ordenação por data, tipo ou glicemia).
+- Campos de data (`dd/mm/aaaa`) e hora (`HH:mm`) preenchidos automaticamente
+  com a data e hora atuais (editáveis), com máscara de entrada e bloqueio
+  imediato com mensagem explicativa ao tentar inserir valores fora do padrão.
+- Filtro de período por intervalo (`De` / `Até`), atalhos rápidos e consulta de
+  um único dia (`Dia (1 dia)` com máscara `dd/mm/aaaa` e atalho `Hoje`).
+- Visão geral com cards de resumo (total, média, **dias com medições**,
+  **média de medições por dia**, **média de glicemia por dia**, HbA1c estimada,
+  % no alvo e alertas), as cinco medições mais recentes e tela paginada de
+  todos os lançamentos (com ordenação por data, tipo ou glicemia).
 - Tendências diárias, semanais e mensais em ordem cronológica, com gráfico de
-  linha ou de barras, além de distribuição por faixas e médias por tipo.
+  linha ou de barras e legendas horizontais no eixo Y, além de distribuição por
+  faixas e médias por tipo.
 - Relatórios PDF semanais e mensais multipágina com acentuação em português e
   aviso de monitoramento pessoal.
 - Criação, restauração, importação e exportação de backups SQLite (`.db`).
@@ -75,11 +83,12 @@ e o compilador NSIS, e execute:
 
 O script prioriza automaticamente o `.venv\Scripts` do projeto e gera
 `Sugar Control.exe` e, quando o NSIS está disponível,
-`Sugar Control Setup 1.0.4.exe` na raiz do projeto. O instalador instala em
-`C:\Program Files\Sugar Control` e solicita elevação do Windows. Ele oferece
-atualização, reinstalação e desinstalação: atualizar/reinstalar preserva o
-banco em `%APPDATA%\Sugar Control`; ao desinstalar, os dados do usuário são
-mantidos por padrão, com opção explícita para removê-los.
+`Sugar Control Setup 1.0.5.exe` na raiz do projeto (compilado em modo Unicode com
+entrada UTF-8). O instalador instala em `C:\Program Files\Sugar Control` e
+solicita elevação do Windows. Ele oferece atualização, reinstalação e
+desinstalação: atualizar/reinstalar preserva o banco em
+`%APPDATA%\Sugar Control`; ao desinstalar, os dados do usuário são mantidos por
+padrão, com opção explícita para removê-los.
 
 ## Alternativa desktop: Electron + React
 

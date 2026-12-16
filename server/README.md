@@ -67,7 +67,7 @@ Com exceção de `/health`, todos requerem autenticação. Datas usam
 | `POST /api/measurements` | Cria uma medição |
 | `PUT /api/measurements/:id` | Atualiza uma medição |
 | `DELETE /api/measurements/:id` | Remove uma medição |
-| `GET /api/dashboard/summary` | Resumo do painel; aceita `from` e `to` |
+| `GET /api/dashboard/summary` | Resumo do painel (inclui `days_with_measurements`, `avg_measurements_per_day` e `avg_daily_glucose`); aceita `from` e `to` |
 | `GET /api/dashboard/trends` | Tendências; aceita `from`, `to` e `interval` (`hour`, `day`, `week`, `month` ou `year`) |
 | `GET /api/dashboard/distribution` | Distribuição por faixas; aceita `from` e `to` |
 | `GET /api/dashboard/by-type` | Agregações por tipo; aceita `from` e `to` |

@@ -14,6 +14,7 @@ import {
 } from '../lib/api';
 import {
   cn,
+  formatDate,
   getHbA1cColor,
   getHbA1cLabel,
   MEDICAL_DISCLAIMER,
@@ -64,6 +65,7 @@ export function Dashboard() {
   const [to, setTo] = useState(() => toLocalDateString());
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
+  const [editingMeasurement, setEditingMeasurement] = useState<Measurement | null>(null);
   const [activeTab, setActiveTab] = useState<'overview' | 'trends' | 'distribution' | 'bytype' | 'weekly' | 'all'>('overview');
   const [trendInterval, setTrendInterval] = useState<'hour' | 'day' | 'week' | 'month' | 'year'>('day');
   const [trendChartType, setTrendChartType] = useState<'line' | 'bar'>('line');
@@ -74,14 +76,26 @@ export function Dashboard() {
       const [sortBy, sortDirection] = measurementSort.split('-');
       const sortByParam = sortBy === 'glucose' ? 'glucose' : sortBy === 'type' ? 'type' : 'date';
       const sortParam = sortDirection;
+      const rangeParams = new URLSearchParams();
+      if (from) rangeParams.set('from', from);
+      if (to) rangeParams.set('to', to);
+      const rangeQuery = rangeParams.toString();
+      const rangeSuffix = rangeQuery ? `?${rangeQuery}` : '';
+      const listParams = new URLSearchParams(rangeParams);
+      listParams.set('limit', '1000');
+      listParams.set('sort_by', sortByParam);
+      listParams.set('sort', sortParam);
+      const trendParams = new URLSearchParams(rangeParams);
+      trendParams.set('interval', trendInterval);
+
       const [s, m, t, tr, d, bt, w] = await Promise.all([
-        fetchJson<DashboardSummary>(`/dashboard/summary?from=${from}&to=${to}`),
-        fetchJson<{ data: Measurement[] }>(`/measurements?from=${from}&to=${to}&limit=1000&sort_by=${sortByParam}&sort=${sortParam}`),
+        fetchJson<DashboardSummary>(`/dashboard/summary${rangeSuffix}`),
+        fetchJson<{ data: Measurement[] }>(`/measurements?${listParams.toString()}`),
         fetchJson<MeasurementType[]>(`/types`),
-        fetchJson<{ data: TrendsData[] }>(`/dashboard/trends?from=${from}&to=${to}&interval=${trendInterval}`),
-        fetchJson<{ data: DistributionData[] }>(`/dashboard/distribution?from=${from}&to=${to}`),
-        fetchJson<{ data: ByTypeData[] }>(`/dashboard/by-type?from=${from}&to=${to}`),
-        fetchJson<{ data: WeeklyData[] }>(`/dashboard/weekly?from=${from}&to=${to}`),
+        fetchJson<{ data: TrendsData[] }>(`/dashboard/trends?${trendParams.toString()}`),
+        fetchJson<{ data: DistributionData[] }>(`/dashboard/distribution${rangeSuffix}`),
+        fetchJson<{ data: ByTypeData[] }>(`/dashboard/by-type${rangeSuffix}`),
+        fetchJson<{ data: WeeklyData[] }>(`/dashboard/weekly${rangeSuffix}`),
       ]);
       setSummary(s);
       setMeasurements(m.data);
@@ -121,30 +135,14 @@ export function Dashboard() {
     }
   };
 
-  const handleEdit = async (measurement: Measurement) => {
-    const date = prompt('Data (AAAA-MM-DD)', measurement.date);
-    if (!date) return;
-    const time = prompt('Hora (HH:MM)', measurement.time.slice(0, 5));
-    if (!time) return;
-    const type = prompt('Tipo', measurement.type);
-    if (!type) return;
-    const glucoseText = prompt('Glicemia (mg/dL)', String(measurement.glucose));
-    if (!glucoseText) return;
-    const notes = prompt('Observações', measurement.notes || '') ?? '';
-    const glucose = Number(glucoseText);
-    if (!Number.isInteger(glucose) || glucose < 20 || glucose > 600) {
-      alert('Glicemia inválida.');
-      return;
-    }
-    try {
-      await fetchJson<Measurement>(`/measurements/${measurement.id}`, {
-        method: 'PUT',
-        body: JSON.stringify({ date, time, type, glucose, notes }),
-      });
-      await fetchData();
-    } catch (err) {
-      alert(`Erro ao editar medição: ${err instanceof Error ? err.message : 'Erro desconhecido'}`);
-    }
+  const handleEdit = (measurement: Measurement) => {
+    setShowForm(false);
+    setEditingMeasurement(measurement);
+  };
+
+  const handleEditSaved = () => {
+    setEditingMeasurement(null);
+    void fetchData();
   };
 
   const runDatabaseAction = async (action: 'backup' | 'export' | 'import') => {
@@ -206,9 +204,9 @@ export function Dashboard() {
       {/* Header */}
       <header className="bg-white border-b border-gray-200 sticky top-0 z-10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center justify-between h-16">
+          <div className="flex flex-wrap items-center justify-between gap-3 py-2 min-h-16">
             <h1 className="text-2xl font-bold text-gray-900">Sugar Control</h1>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <DateRangePicker from={from} to={to} onChange={handleDateChange} />
               <div className="flex items-center gap-2">
                 <button
@@ -251,7 +249,10 @@ export function Dashboard() {
                 </button>
               </div>
               <button
-                onClick={() => setShowForm(!showForm)}
+                onClick={() => {
+                  setEditingMeasurement(null);
+                  setShowForm(!showForm);
+                }}
                 className="px-4 py-2 bg-blue-600 text-white font-medium rounded-lg hover:bg-blue-700 transition-colors"
               >
                 + Nova Medição
@@ -269,11 +270,30 @@ export function Dashboard() {
           </div>
         )}
 
+        {editingMeasurement && (
+          <div className="mb-6 animate-slide-down">
+            <MeasurementForm
+              key={editingMeasurement.id}
+              types={types}
+              measurement={editingMeasurement}
+              onSuccess={handleEditSaved}
+              onCancel={() => setEditingMeasurement(null)}
+            />
+          </div>
+        )}
+
         {/* Summary Cards */}
         {summary && (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
             <StatCard title="Total de Medições" value={summary.total} />
             <StatCard title="Média Glicemia" value={`${summary.avg_glucose} mg/dL`} />
+            <StatCard title="Dias com Medições" value={summary.days_with_measurements} />
+            <StatCard title="Média Medições/Dia" value={summary.avg_measurements_per_day} />
+            <StatCard
+              title="Média Glicemia/Dia"
+              value={`${summary.avg_daily_glucose} mg/dL`}
+              subtitle="Média das médias diárias"
+            />
             <StatCard
               title="HbA1c Estimada"
               value={summary.hba1c_estimated !== null ? `${summary.hba1c_estimated}%` : '—'}
@@ -434,7 +454,7 @@ export function Dashboard() {
                   <div key={m.id} className="p-4 border border-gray-200 rounded-lg bg-white">
                     <div className="flex items-start justify-between gap-4">
                       <div>
-                        <p className="font-semibold text-gray-900">{m.date} às {m.time.slice(0, 5)} — {m.type}</p>
+                        <p className="font-semibold text-gray-900">{formatDate(m.date)} às {m.time.slice(0, 5)} — {m.type}</p>
                         <p className="text-blue-700 font-bold">{m.glucose} mg/dL</p>
                         {m.notes && <p className="text-sm text-gray-600 mt-1">Observações: {m.notes}</p>}
                       </div>

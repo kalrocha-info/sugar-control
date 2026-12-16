@@ -83,6 +83,9 @@ export interface MeasurementsResponse {
 export interface DashboardSummary {
   total: number;
   avg_glucose: number;
+  days_with_measurements: number;
+  avg_measurements_per_day: number;
+  avg_daily_glucose: number;
   min_glucose: number;
   max_glucose: number;
   hba1c_estimated: number | null;

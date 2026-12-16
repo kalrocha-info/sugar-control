@@ -328,11 +328,29 @@ app.get('/api/dashboard/summary', asyncHandler(async (req: Request, res: Respons
     };
   }
 
-  const pctInTarget = (general?.total ?? 0) > 0 ? Math.round((inTarget?.c ?? 0) / (general?.total ?? 1) * 100) : 0;
+  const dailyRows = await db.all(`
+    SELECT date, AVG(glucose) as avg_glucose, COUNT(*) as count
+    FROM measurements ${where}
+    GROUP BY date
+  `, ...params);
+
+  const totalCount = general?.total ?? 0;
+  const daysWithMeasurements = dailyRows.length;
+  const avgMeasurementsPerDay = daysWithMeasurements > 0
+    ? Math.round((totalCount / daysWithMeasurements) * 10) / 10
+    : 0;
+  const avgDailyGlucose = daysWithMeasurements > 0
+    ? Math.round((dailyRows.reduce((acc, row) => acc + (row.avg_glucose ?? 0), 0) / daysWithMeasurements) * 10) / 10
+    : 0;
+
+  const pctInTarget = totalCount > 0 ? Math.round((inTarget?.c ?? 0) / totalCount * 100) : 0;
 
   res.json({
-    total: general?.total ?? 0,
+    total: totalCount,
     avg_glucose: Math.round(avgGlucose * 10) / 10,
+    days_with_measurements: daysWithMeasurements,
+    avg_measurements_per_day: avgMeasurementsPerDay,
+    avg_daily_glucose: avgDailyGlucose,
     min_glucose: general?.min_glucose,
     max_glucose: general?.max_glucose,
     hba1c_estimated: hba1cEstimated,

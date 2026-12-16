@@ -198,6 +198,197 @@ class SugarControlFletTests(unittest.TestCase):
         labels = [getattr(item, "content", None) for item in view.backup_menu.items]
         self.assertIn("Emitir Relatório PDF...", labels)
 
+    def test_date_mask_formats_valid_input_and_blocks_invalid(self):
+        val, err, blocked = app.apply_date_mask("", "1")
+        self.assertEqual((val, err, blocked), ("1", None, False))
+        val, err, blocked = app.apply_date_mask("1", "16")
+        self.assertEqual((val, err, blocked), ("16/", None, False))
+        val, err, blocked = app.apply_date_mask("16/", "16/12")
+        self.assertEqual((val, err, blocked), ("16/12/", None, False))
+        val, err, blocked = app.apply_date_mask("", "16122026")
+        self.assertEqual((val, err, blocked), ("16/12/2026", None, False))
+
+        # Non-digit blocked immediately with explanation
+        val, err, blocked = app.apply_date_mask("16/", "16/a")
+        self.assertTrue(blocked)
+        self.assertEqual(val, "16/")
+        self.assertIn("números", err)
+
+        # Invalid day / month / calendar date blocked immediately
+        val, err, blocked = app.apply_date_mask("3", "32")
+        self.assertTrue(blocked)
+        self.assertEqual(val, "3")
+        self.assertIn("Dia inválido", err)
+
+        val, err, blocked = app.apply_date_mask("16/1", "16/13")
+        self.assertTrue(blocked)
+        self.assertEqual(val, "16/1")
+        self.assertIn("Mês inválido", err)
+
+        val, err, blocked = app.apply_date_mask("31/0", "31/04")
+        self.assertTrue(blocked)
+        self.assertEqual(val, "31/0")
+
+        val, err, blocked = app.apply_date_mask("29/02/202", "29/02/2026")
+        self.assertTrue(blocked)
+        self.assertEqual(val, "29/02/202")
+        self.assertIn("inexistente", err)
+
+        # Leap year accepted
+        val, err, blocked = app.apply_date_mask("29/02/202", "29/02/2024")
+        self.assertFalse(blocked)
+        self.assertEqual(val, "29/02/2024")
+
+        # Deletion allowed smoothly
+        val, err, blocked = app.apply_date_mask("16/12/", "16/12")
+        self.assertFalse(blocked)
+        self.assertEqual(val, "16/12")
+
+    def test_time_mask_formats_valid_input_and_blocks_invalid(self):
+        val, err, blocked = app.apply_time_mask("", "18")
+        self.assertEqual((val, err, blocked), ("18:", None, False))
+        val, err, blocked = app.apply_time_mask("", "1852")
+        self.assertEqual((val, err, blocked), ("18:52", None, False))
+
+        # Invalid hour / minute / non-digit blocked immediately
+        val, err, blocked = app.apply_time_mask("", "3")
+        self.assertTrue(blocked)
+        self.assertEqual(val, "")
+        self.assertIn("0, 1 ou 2", err)
+
+        val, err, blocked = app.apply_time_mask("2", "24")
+        self.assertTrue(blocked)
+        self.assertEqual(val, "2")
+        self.assertIn("00 e 23", err)
+
+        val, err, blocked = app.apply_time_mask("18:", "18:6")
+        self.assertTrue(blocked)
+        self.assertEqual(val, "18:")
+        self.assertIn("00–59", err)
+
+        val, err, blocked = app.apply_time_mask("18:5", "18:5a")
+        self.assertTrue(blocked)
+        self.assertEqual(val, "18:5")
+
+    def test_form_defaults_and_single_day_filter(self):
+        app.create_measurement({
+            "date": "2026-12-15",
+            "time": "08:00",
+            "type": "Jejum",
+            "glucose": "90",
+        })
+        app.create_measurement({
+            "date": "2026-12-16",
+            "time": "09:00",
+            "type": "Jejum",
+            "glucose": "110",
+        })
+
+        view = app.SugarControlApp.__new__(app.SugarControlApp)
+        view.page = None
+        view.types = app.get_types()
+        view.current_filters = {"from": None, "to": None}
+        view.measurement_offset = 0
+        view.sort_by = "date"
+        view.sort_direction = "desc"
+        view.tab_index = 0
+        view.trend_interval = "daily"
+        view.trend_chart_type = "line"
+
+        view.build_date_picker()
+        view.build_form()
+
+        self.assertEqual(view.form_date.value, app.date.today().strftime("%d/%m/%Y"))
+        self.assertRegex(view.form_time.value, r"^\d{2}:\d{2}$")
+
+        with patch.object(view, "refresh_ui"):
+            view.date_single.value = "16/12/2026"
+            view.on_single_date_change("16/12/2026")
+
+        self.assertEqual(view.current_filters, {"from": "2026-12-16", "to": "2026-12-16"})
+        self.assertEqual(view.measurements_total, 1)
+        self.assertEqual(view.measurements[0]["glucose"], 110)
+
+    def test_trends_y_axis_labels_are_horizontal(self):
+        data = [
+            {"period": "2026-01-05", "avg_glucose": 95.0, "count": 1},
+            {"period": "2026-01-06", "avg_glucose": 185.0, "count": 2},
+        ]
+        view = app.SugarControlApp.__new__(app.SugarControlApp)
+        view.current_filters = {}
+        view.trend_interval = "daily"
+        view.trend_chart_type = "line"
+
+        with patch.object(app, "get_trends", return_value=data):
+            line_chart = view.build_trends_chart().controls[1]
+            view.trend_chart_type = "bar"
+            bar_chart = view.build_trends_chart().controls[1]
+
+        for chart in (line_chart, bar_chart):
+            self.assertGreaterEqual(chart.left_axis.label_size, 50)
+            self.assertGreater(len(chart.left_axis.labels), 0)
+            first_label = chart.left_axis.labels[0].label
+            self.assertIsInstance(first_label, app.ft.Container)
+            self.assertTrue(first_label.content.no_wrap)
+            self.assertEqual(first_label.content.max_lines, 1)
+
+    def test_summary_and_cards_include_daily_metrics(self):
+        app.create_measurement({
+            "date": "2026-12-10",
+            "time": "08:00",
+            "type": "Jejum",
+            "glucose": "90",
+        })
+        app.create_measurement({
+            "date": "2026-12-10",
+            "time": "12:00",
+            "type": "Almoço",
+            "glucose": "110",
+        })
+        app.create_measurement({
+            "date": "2026-12-11",
+            "time": "08:00",
+            "type": "Jejum",
+            "glucose": "200",
+        })
+
+        summary = app.get_summary({})
+        self.assertEqual(summary["total"], 3)
+        self.assertEqual(summary["days_with_measurements"], 2)
+        self.assertEqual(summary["avg_measurements_per_day"], 1.5)
+        # Day 1 avg = 100, Day 2 avg = 200 -> mean of daily averages = 150.0
+        self.assertEqual(summary["avg_daily_glucose"], 150.0)
+
+        view = app.SugarControlApp.__new__(app.SugarControlApp)
+        view.page = app.ft.Page
+        view.summary = summary
+        view.recent_measurements = []
+        view.measurements = []
+        view.measurements_total = 0
+        view.measurement_offset = 0
+        view.tab_index = 0
+        view.summary_cards = app.ft.Row()
+        view.recent_measurements_list = app.ft.ListView()
+        view.measurements_list = app.ft.ListView()
+        view.measurements_page_label = app.ft.Text()
+        view.previous_page_button = app.ft.IconButton(icon=app.ft.Icons.CHEVRON_LEFT)
+        view.next_page_button = app.ft.IconButton(icon=app.ft.Icons.CHEVRON_RIGHT)
+        view.overview_container = app.ft.Column()
+        view.tab_content = app.ft.Container()
+        view.backup_menu = app.ft.PopupMenuButton(items=[])
+
+        with patch.object(view, "update_backup_menu"), patch.object(view, "page") as mock_page:
+            view.refresh_ui()
+            mock_page.update.assert_called_once()
+
+        titles = [
+            card_ctrl.content.content.controls[0].value
+            for card_ctrl in view.summary_cards.controls
+        ]
+        self.assertIn("Dias com Medições", titles)
+        self.assertIn("Média Medições/Dia", titles)
+        self.assertIn("Média Glicemia/Dia", titles)
+
 
 if __name__ == "__main__":
     unittest.main()
