@@ -1,6 +1,24 @@
 import express, { Request, Response, NextFunction } from 'express';
 import { timingSafeEqual } from 'node:crypto';
 import { getDb, initSchema } from './db/index.js';
+import {
+  activateScale,
+  createScale,
+  deleteScale,
+  duplicateScale,
+  getActiveScale,
+  getScale,
+  listScales,
+  resetScale,
+  updateScale,
+} from './db/scales.js';
+import {
+  BAND_COUNT,
+  ClinicalScaleError,
+  bandIndexFor,
+  classify,
+  describeBands,
+} from './clinical.js';
 import { z } from 'zod';
 import { resolve } from 'path';
 import { fileURLToPath } from 'url';
@@ -33,6 +51,39 @@ app.use(express.json());
 
 const estimateHbA1c = (glucose: number): number =>
   Math.round(((glucose + 46.7) / 28.7) * 10) / 10;
+
+// Distribuição pelas 9 faixas da escala ativa (rótulos médicos iguais na
+// padrão e nas personalizáveis; só os valores dos intervalos mudam).
+function computeDistribution(glucoseValues: number[], bounds: number[]) {
+  const bandCounts = new Array<number>(BAND_COUNT).fill(0);
+  for (const value of glucoseValues) {
+    bandCounts[bandIndexFor(value, bounds)] += 1;
+  }
+  const distribution = describeBands(bounds).map((band) => ({
+    ...band,
+    count: bandCounts[band.index],
+  }));
+  const severityCounts = (indexes: number[]) => {
+    const counts: Record<string, number> = { Alerta: 0, 'Crítico': 0, Grave: 0, Extremo: 0 };
+    for (const index of indexes) {
+      counts[distribution[index].severity] += bandCounts[index];
+    }
+    counts.total = Object.values(counts).reduce((acc, value) => acc + value, 0);
+    return counts;
+  };
+  return {
+    distribution,
+    bandCounts,
+    alerts: {
+      hypoglycemia: severityCounts([0, 1, 2, 3]),
+      hyperglycemia: severityCounts([5, 6, 7, 8]),
+    },
+  };
+}
+
+function withClassification<T extends { glucose: number }>(row: T, bounds: number[]) {
+  return { ...row, classification: classify(row.glucose, bounds) };
+}
 
 async function getTypeId(db: any, name: string): Promise<number | null> {
   const row = await db.get('SELECT id FROM measurement_types WHERE name = ?', name);
@@ -134,6 +185,72 @@ app.get('/api/types', asyncHandler(async (_req: Request, res: Response) => {
   res.json(types);
 }));
 
+// Escalas clínicas: mesma autenticação/token das restantes rotas; o IPC do
+// Electron só encaminha estes endpoints/métodos (allowlist em main.cjs).
+app.get('/api/scales', asyncHandler(async (_req: Request, res: Response) => {
+  const db = await getDb();
+  res.json({ data: await listScales(db) });
+}));
+
+app.get('/api/scales/active', asyncHandler(async (_req: Request, res: Response) => {
+  const db = await getDb();
+  res.json(await getActiveScale(db));
+}));
+
+app.post('/api/scales', asyncHandler(async (req: Request, res: Response) => {
+  const db = await getDb();
+  const scale = await createScale(db, req.body?.name, req.body?.bounds);
+  res.status(201).json(scale);
+}));
+
+app.get('/api/scales/:id', asyncHandler(async (req: Request, res: Response) => {
+  const idParsed = idParamSchema.safeParse(req.params.id);
+  if (!idParsed.success) return res.status(400).json({ error: 'ID inválido' });
+  const db = await getDb();
+  res.json(await getScale(db, idParsed.data));
+}));
+
+app.put('/api/scales/:id', asyncHandler(async (req: Request, res: Response) => {
+  const idParsed = idParamSchema.safeParse(req.params.id);
+  if (!idParsed.success) return res.status(400).json({ error: 'ID inválido' });
+  const db = await getDb();
+  const scale = await updateScale(db, idParsed.data, {
+    name: req.body?.name,
+    bounds: req.body?.bounds,
+  });
+  res.json(scale);
+}));
+
+app.delete('/api/scales/:id', asyncHandler(async (req: Request, res: Response) => {
+  const idParsed = idParamSchema.safeParse(req.params.id);
+  if (!idParsed.success) return res.status(400).json({ error: 'ID inválido' });
+  const db = await getDb();
+  await deleteScale(db, idParsed.data);
+  res.json({ ok: true });
+}));
+
+app.post('/api/scales/:id/duplicate', asyncHandler(async (req: Request, res: Response) => {
+  const idParsed = idParamSchema.safeParse(req.params.id);
+  if (!idParsed.success) return res.status(400).json({ error: 'ID inválido' });
+  const db = await getDb();
+  const scale = await duplicateScale(db, idParsed.data, req.body?.name);
+  res.status(201).json(scale);
+}));
+
+app.post('/api/scales/:id/activate', asyncHandler(async (req: Request, res: Response) => {
+  const idParsed = idParamSchema.safeParse(req.params.id);
+  if (!idParsed.success) return res.status(400).json({ error: 'ID inválido' });
+  const db = await getDb();
+  res.json(await activateScale(db, idParsed.data));
+}));
+
+app.post('/api/scales/:id/reset', asyncHandler(async (req: Request, res: Response) => {
+  const idParsed = idParamSchema.safeParse(req.params.id);
+  if (!idParsed.success) return res.status(400).json({ error: 'ID inválido' });
+  const db = await getDb();
+  res.json(await resetScale(db, idParsed.data));
+}));
+
 app.post('/api/measurements', asyncHandler(async (req: Request, res: Response) => {
   const parsed = measurementCreateSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -154,7 +271,11 @@ app.post('/api/measurements', asyncHandler(async (req: Request, res: Response) =
     date, time, typeId, glucose, notes ?? '', hba1c
   );
 
-  res.status(201).json({ id: result.lastID, date, time, type, glucose, notes, hba1c_estimated: hba1c });
+  const activeScale = await getActiveScale(db);
+  res.status(201).json(withClassification(
+    { id: result.lastID, date, time, type, glucose, notes, hba1c_estimated: hba1c },
+    activeScale.bounds
+  ));
 }));
 
 app.put('/api/measurements/:id', asyncHandler(async (req: Request, res: Response) => {
@@ -179,7 +300,11 @@ app.put('/api/measurements/:id', asyncHandler(async (req: Request, res: Response
     date, time, typeId, glucose, notes ?? '', hba1c, idParsed.data
   );
   if (result.changes === 0) return res.status(404).json({ error: 'Não encontrado' });
-  res.json({ id: idParsed.data, date, time, type, glucose, notes: notes ?? '', hba1c_estimated: hba1c });
+  const activeScale = await getActiveScale(db);
+  res.json(withClassification(
+    { id: idParsed.data, date, time, type, glucose, notes: notes ?? '', hba1c_estimated: hba1c },
+    activeScale.bounds
+  ));
 }));
 
 app.get('/api/measurements', asyncHandler(async (req: Request, res: Response) => {
@@ -219,7 +344,20 @@ app.get('/api/measurements', asyncHandler(async (req: Request, res: Response) =>
   const totalRow = await db.get(`SELECT COUNT(*) as c FROM measurements ${where}`, ...params);
   const total = totalRow?.c ?? 0;
 
-  res.json({ data: rows, total, limit, offset });
+  const activeScale = await getActiveScale(db);
+  res.json({
+    data: rows.map((row: any) => withClassification(row, activeScale.bounds)),
+    total,
+    limit,
+    offset,
+    active_scale: {
+      id: activeScale.id,
+      name: activeScale.name,
+      kind: activeScale.kind,
+      bounds: activeScale.bounds,
+      bands: activeScale.bands,
+    },
+  });
 }));
 
 app.get('/api/measurements/:id', asyncHandler(async (req: Request, res: Response) => {
@@ -236,7 +374,8 @@ app.get('/api/measurements/:id', asyncHandler(async (req: Request, res: Response
     WHERE m.id = ?
   `, idParsed.data);
   if (!row) return res.status(404).json({ error: 'Não encontrado' });
-  res.json(row);
+  const activeScale = await getActiveScale(db);
+  res.json(withClassification(row, activeScale.bounds));
 }));
 
 app.delete('/api/measurements/:id', asyncHandler(async (req: Request, res: Response) => {
@@ -289,44 +428,24 @@ app.get('/api/dashboard/summary', asyncHandler(async (req: Request, res: Respons
   const avgGlucose = general?.avg_glucose ?? 0;
   const hba1cEstimated = avgGlucose > 0 ? estimateHbA1c(avgGlucose) : null;
 
-  // Determine profile based on HbA1c: >= 6.5% = diabetic profile
+  // Apenas informativo; já não define alvo nem alertas (como no Flet).
   const isDiabetic = hba1cEstimated !== null && hba1cEstimated >= 6.5;
 
-  // Dynamic target ranges based on profile
-  const targetMin = 80;
-  const targetMax = 140;
-
-  const inTarget = isDiabetic
-    ? await db.get(`
-        SELECT COUNT(*) as c FROM measurements m
-        ${whereM}
-        AND m.glucose BETWEEN ? AND ?
-      `, ...paramsM, targetMin, targetMax)
-    : await db.get(`
-        SELECT COUNT(*) as c FROM measurements m
-        JOIN measurement_types mt ON m.type_id = mt.id
-        ${whereM}
-        AND ((mt.name = 'Jejum' AND m.glucose BETWEEN 70 AND 100) OR (mt.name != 'Jejum' AND m.glucose < 140))
-      `, ...paramsM);
-
-  // Alert counts (only for diabetic profile; hypoglycemia aligned to < 70 mg/dL)
-  let alerts = { hipo_alerta: 0, hiper_alerta: 0, grave: 0, gravissimo: 0 };
-  if (isDiabetic) {
-    const alertData = await db.get(`
-      SELECT
-        SUM(CASE WHEN glucose < 70 THEN 1 ELSE 0 END) as hipo_alerta,
-        SUM(CASE WHEN glucose > 180 AND glucose <= 250 THEN 1 ELSE 0 END) as hiper_alerta,
-        SUM(CASE WHEN glucose > 250 AND glucose <= 300 THEN 1 ELSE 0 END) as grave,
-        SUM(CASE WHEN glucose > 300 THEN 1 ELSE 0 END) as gravissimo
-      FROM measurements ${where}
-    `, ...params);
-    alerts = {
-      hipo_alerta: alertData?.hipo_alerta ?? 0,
-      hiper_alerta: alertData?.hiper_alerta ?? 0,
-      grave: alertData?.grave ?? 0,
-      gravissimo: alertData?.gravissimo ?? 0,
-    };
-  }
+  // Uma só escala ativa classifica tudo: % no alvo, alertas e distribuição
+  // seguem as suas faixas e os mesmos rótulos médicos, seja a padrão
+  // internacional ou uma personalizável.
+  const activeScale = await getActiveScale(db);
+  const glucoseRows = await db.all<Array<{ glucose: number }>>(
+    `SELECT glucose FROM measurements ${where}`,
+    ...params
+  );
+  const { distribution, bandCounts, alerts } = computeDistribution(
+    glucoseRows.map((row) => row.glucose),
+    activeScale.bounds
+  );
+  // "% no alvo" é a faixa Ideal (Normoglicemia) da escala ativa,
+  // inclusiva nos dois extremos.
+  const inTargetCount = bandCounts[4];
 
   const dailyRows = await db.all(`
     SELECT date, AVG(glucose) as avg_glucose, COUNT(*) as count
@@ -343,7 +462,7 @@ app.get('/api/dashboard/summary', asyncHandler(async (req: Request, res: Respons
     ? Math.round((dailyRows.reduce((acc, row) => acc + (row.avg_glucose ?? 0), 0) / daysWithMeasurements) * 10) / 10
     : 0;
 
-  const pctInTarget = totalCount > 0 ? Math.round((inTarget?.c ?? 0) / totalCount * 100) : 0;
+  const pctInTarget = totalCount > 0 ? Math.round(inTargetCount / totalCount * 100) : 0;
 
   res.json({
     total: totalCount,
@@ -356,13 +475,19 @@ app.get('/api/dashboard/summary', asyncHandler(async (req: Request, res: Respons
     hba1c_estimated: hba1cEstimated,
     is_diabetic: isDiabetic,
     pct_in_target: pctInTarget,
-    alerts: {
-      hipo_alerta: alerts?.hipo_alerta ?? 0,
-      hiper_alerta: alerts?.hiper_alerta ?? 0,
-      grave: alerts?.grave ?? 0,
-      gravissimo: alerts?.gravissimo ?? 0,
+    in_target_count: inTargetCount,
+    active_scale: {
+      id: activeScale.id,
+      name: activeScale.name,
+      kind: activeScale.kind,
+      bounds: activeScale.bounds,
+      bands: activeScale.bands,
     },
-    last_measurement: lastMeasurement,
+    alerts,
+    distribution,
+    last_measurement: lastMeasurement
+      ? withClassification(lastMeasurement, activeScale.bounds)
+      : lastMeasurement,
     by_type: byType,
   });
 }));
@@ -403,33 +528,25 @@ app.get('/api/dashboard/distribution', asyncHandler(async (req: Request, res: Re
   const { from, to } = parsed.data;
   const db = await getDb();
   const { where, params } = buildDateWhere(from, to);
-
-  const rows = await db.all(`
-    SELECT
-      CASE
-        WHEN glucose < 70 THEN '<70'
-        WHEN glucose BETWEEN 70 AND 100 THEN '70-100'
-        WHEN glucose BETWEEN 101 AND 140 THEN '101-140'
-        WHEN glucose BETWEEN 141 AND 180 THEN '141-180'
-        WHEN glucose BETWEEN 181 AND 250 THEN '181-250'
-        ELSE '>250'
-      END as range,
-      COUNT(*) as count
-    FROM measurements
-    ${where}
-    GROUP BY range
-    ORDER BY
-      CASE range
-        WHEN '<70' THEN 1
-        WHEN '70-100' THEN 2
-        WHEN '101-140' THEN 3
-        WHEN '141-180' THEN 4
-        WHEN '181-250' THEN 5
-        ELSE 6
-      END
-  `, ...params);
-
-  res.json({ data: rows });
+  const activeScale = await getActiveScale(db);
+  const glucoseRows = await db.all<Array<{ glucose: number }>>(
+    `SELECT glucose FROM measurements ${where}`,
+    ...params
+  );
+  const { distribution } = computeDistribution(
+    glucoseRows.map((row) => row.glucose),
+    activeScale.bounds
+  );
+  res.json({
+    data: distribution,
+    active_scale: {
+      id: activeScale.id,
+      name: activeScale.name,
+      kind: activeScale.kind,
+      bounds: activeScale.bounds,
+      bands: activeScale.bands,
+    },
+  });
 }));
 
 app.get('/api/dashboard/by-type', asyncHandler(async (req: Request, res: Response) => {
@@ -484,7 +601,20 @@ app.get('/api/dashboard/weekly', asyncHandler(async (req: Request, res: Response
     ORDER BY dow, hour
   `, ...params);
 
-  res.json({ data: rows });
+  const activeScale = await getActiveScale(db);
+  res.json({
+    data: rows.map((row: any) => ({
+      ...row,
+      classification: classify(row.avg_glucose, activeScale.bounds),
+    })),
+    active_scale: {
+      id: activeScale.id,
+      name: activeScale.name,
+      kind: activeScale.kind,
+      bounds: activeScale.bounds,
+      bands: activeScale.bands,
+    },
+  });
 }));
 
 const PORT = Number(process.env.PORT || 3001);
@@ -494,6 +624,9 @@ app.use((_req: Request, res: Response) => {
 });
 
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  if (err instanceof ClinicalScaleError) {
+    return res.status(err.status).json({ error: err.message });
+  }
   console.error(err);
   res.status(500).json({ error: 'Erro interno do servidor' });
 });

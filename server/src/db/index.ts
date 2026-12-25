@@ -1,6 +1,8 @@
 import sqlite3 from 'sqlite3';
 import { open, Database } from 'sqlite';
-import { join } from 'path';
+import { dirname, join } from 'path';
+import { mkdirSync } from 'node:fs';
+import { initClinicalScales } from './scales.js';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -17,6 +19,7 @@ let dbInstance: Database | null = null;
 export async function getDb(): Promise<Database> {
   if (dbInstance) return dbInstance;
 
+  mkdirSync(dirname(dbPath), { recursive: true });
   dbInstance = await open({
     filename: dbPath,
     driver: sqlite3.Database,
@@ -79,6 +82,7 @@ export async function initSchema() {
       (7.0, 154), (7.5, 169), (8.0, 183), (8.5, 197), (9.0, 212),
       (9.5, 226), (10.0, 240), (10.5, 255), (11.0, 269), (12.0, 298);
   `);
+  await initClinicalScales(db);
   console.log('Schema inicializado');
 }
 
@@ -154,4 +158,7 @@ export async function importDatabase(source: string): Promise<void> {
   await fs.rm(`${dbPath}-shm`, { force: true });
   await fs.copyFile(source, dbPath);
   await getDb();
+  // Migra bases antigas (ex.: cria as tabelas de escalas) sem apagar dados;
+  // bases vindas do Flet já trazem escalas e a ativa é preservada.
+  await initSchema();
 }

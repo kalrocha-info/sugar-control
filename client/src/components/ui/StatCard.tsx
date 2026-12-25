@@ -1,4 +1,6 @@
-import { cn, formatDateTime, getGlucoseColor, getGlucoseLabel, getTypeColor } from '../../lib/utils';
+import { cn, formatDateTime, getTypeColor } from '../../lib/utils';
+import type { ActiveScaleSummary, ClinicalBand } from '../../lib/api';
+import { classifyWithScale } from '../../lib/clinical';
 
 interface StatCardProps {
   title: string;
@@ -41,13 +43,17 @@ interface MeasurementCardProps {
     hba1c_estimated: number;
     type: string;
     display_order: number;
+    classification?: ClinicalBand;
   };
+  scale?: ActiveScaleSummary | null;
   onDelete?: (id: number) => void;
 }
 
-export function MeasurementCard({ measurement, onDelete }: MeasurementCardProps) {
-  const glucoseColor = getGlucoseColor(measurement.glucose);
-  const glucoseLabel = getGlucoseLabel(measurement.glucose);
+export function MeasurementCard({ measurement, scale, onDelete }: MeasurementCardProps) {
+  // Rótulo/cor da escala ativa (iguais na padrão e nas personalizáveis).
+  const band = scale
+    ? classifyWithScale(measurement.glucose, scale)
+    : measurement.classification;
   const typeColor = getTypeColor(measurement.type);
 
   return (
@@ -63,8 +69,12 @@ export function MeasurementCard({ measurement, onDelete }: MeasurementCardProps)
           </div>
         </div>
         <div className="text-right">
-          <p className={cn('text-2xl font-bold', glucoseColor)}>{measurement.glucose} mg/dL</p>
-          <p className={cn('text-xs font-medium capitalize', glucoseColor)}>{glucoseLabel}</p>
+          <p className="text-2xl font-bold" style={{ color: band?.color }}>{measurement.glucose} mg/dL</p>
+          {band && (
+            <p className="text-xs font-medium" style={{ color: band.color }}>
+              {band.label} ({band.severity})
+            </p>
+          )}
         </div>
       </div>
       {measurement.notes && (

@@ -30,8 +30,18 @@ mesma versão (`1.1.4`) para manter a compatibilidade dos gráficos e do empacot
 
 ### Funcionalidades
 
-- Registo, consulta, edição e remoção de medições (faixa válida de `20–600 mg/dL`,
-  com alerta de hipoglicemia unificado em `< 70 mg/dL`).
+- Registo, consulta, edição e remoção de medições (faixa válida de `20–600 mg/dL`).
+- Escalas de classificação clínica com rótulos médicos (Hipoglicemia
+  extrema/grave/moderada, Alerta de hipoglicemia, Normoglicemia / No alvo,
+  Hiperglicemia leve/moderada/grave/extrema): escala **padrão médica** fixa
+  (Ideal `70–110 mg/dL`) e escalas **personalizáveis** múltiplas, com nome,
+  editáveis, duplicáveis e excluíveis (nunca a ativa nem a padrão). A base
+  inicial personalizável tem Ideal `80–130 mg/dL` e é a ativa por omissão.
+  A escala ativa classifica o rótulo/cor dos cartões e os comentários do PDF.
+  O **% no alvo** é a percentagem de medições na faixa Ideal (Normoglicemia)
+  da escala ativa, e os alertas e a distribuição por faixas seguem a mesma
+  escala — os rótulos médicos são iguais na padrão e nas personalizáveis,
+  só variam os valores dos intervalos.
 - Campos de data (`dd/mm/aaaa`) e hora (`HH:mm`) preenchidos automaticamente
   com a data e hora atuais (editáveis), com máscara de entrada e bloqueio
   imediato com mensagem explicativa ao tentar inserir valores fora do padrão.
@@ -44,9 +54,15 @@ mesma versão (`1.1.4`) para manter a compatibilidade dos gráficos e do empacot
 - Tendências diárias, semanais e mensais em ordem cronológica, com gráfico de
   linha ou de barras e legendas horizontais no eixo Y, além de distribuição por
   faixas e médias por tipo.
-- Relatórios PDF semanais e mensais multipágina com acentuação em português e
-  aviso de monitoramento pessoal.
+- Separador **Configurações** com três áreas: Escalas (listar, ativar, criar,
+  editar intervalos com pré-visualização, duplicar, repor valores base e
+  excluir), Backups e Relatórios PDF.
+- Relatórios PDF semanais e mensais multipágina com acentuação em português,
+  comentários classificados pela escala ativa e aviso de monitoramento pessoal.
 - Criação, restauração, importação e exportação de backups SQLite (`.db`).
+  As escalas ficam guardadas na base de dados e viajam com o backup; bases
+  antigas são migradas automaticamente ao arrancar ou ao restaurar/importar,
+  sem apagar medições.
 - Importação de planilhas Excel compatíveis (`.xlsx` e `.xlsm`) com a aba
   `Medicoes`; os dados começam na linha 2, com data, hora, tipo e glicemia nas
   colunas B–E e observações opcionais na F. O formato legado `.xls` não é
@@ -70,7 +86,7 @@ forçados podem impedir o backup automático.
 ### Testes e instalador Flet
 
 ```powershell
-.\.venv\Scripts\python.exe -m unittest -v test_sugar_control_flet.py test_excel_import.py
+.\.venv\Scripts\python.exe -m unittest -v test_clinical_scales.py test_sugar_control_flet.py test_excel_import.py
 ```
 
 Para criar o executável e o instalador, instale também as dependências de
@@ -105,6 +121,16 @@ npm run electron:dev
 O comando compila a API e inicia o Vite e o Electron. O guia específico está em
 [client/README.md](client/README.md).
 
+A versão Electron espelha as escalas do Flet: escala padrão médica fixa
+(Ideal `70–110 mg/dL`), escalas personalizáveis múltiplas com nome (base
+inicial Ideal `80–130 mg/dL`), uma ativa de cada vez, mesmos rótulos médicos
+nas duas e só valores diferentes. O separador **Configurações** reúne Escalas
+(listar, ativar, criar, editar intervalos com pré-visualização, duplicar,
+repor base e excluir), Backups e Relatórios PDF. O **% no alvo**, os alertas,
+a distribuição, os cartões, o heatmap semanal e os comentários do PDF seguem
+a escala ativa. O relatório semanal cobre de segunda-feira a hoje, como no
+Flet.
+
 O banco Electron é independente do banco Flet e fica em
 `%APPDATA%\Sugar Control Electron\glucemia.db` (separado do `%APPDATA%\Sugar Control\glucemia.db` do Flet). Backups automáticos são tentados ao
 encerrar normalmente a aplicação (mantendo os 10 mais recentes); a pasta padrão é
@@ -131,7 +157,7 @@ Os testes Python e Node são independentes:
 
 ```powershell
 # Raiz do projeto (usando o ambiente .venv)
-.\.venv\Scripts\python.exe -m unittest -v test_sugar_control_flet.py test_excel_import.py
+.\.venv\Scripts\python.exe -m unittest -v test_clinical_scales.py test_sugar_control_flet.py test_excel_import.py
 
 # API
 cd server
@@ -143,7 +169,9 @@ npm test
 ```
 
 `npm test` no cliente executa lint, testes Node do cliente, build do frontend e
-build da API. Para empacotar o cliente no Windows:
+build da API. Os testes Python e do servidor executam os mesmos casos de
+`tests/parity-cases.json` (classificação, distribuição, alertas e % no alvo),
+provando que Flet e Electron dão os mesmos resultados com os mesmos dados. Para empacotar o cliente no Windows:
 
 ```powershell
 cd client
@@ -174,6 +202,9 @@ alterações. Os backups SQLite não são criptografados.
 
 ```text
 sugar_control_flet.py       Aplicação desktop Python/Flet
+clinical.py                 Faixas, rótulos médicos e escalas de classificação
+test_clinical_scales.py     Testes das escalas, migração e paridade
+tests/parity-cases.json     Casos de paridade partilhados Flet/Electron
 test_sugar_control_flet.py  Testes da aplicação Flet
 test_excel_import.py        Testes do parser Excel
 requirements.txt            Dependências Python

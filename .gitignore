@@ -17,3 +17,9 @@ __pycache__/
 nul
 Sugar Control.spec
 SugarControl.spec
+.env
+.env.*
+settings.json
+sugar-control-settings.json
+backups/
+*.pdf

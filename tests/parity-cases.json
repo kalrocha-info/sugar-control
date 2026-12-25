@@ -1,0 +1,686 @@
+{
+  "description": "Casos de paridade Flet/Electron: mesmas classificações, distribuição, alertas e % no alvo nas duas implementações.",
+  "scales": {
+    "standard": {
+      "name": "Padrão médica",
+      "bounds": [
+        40,
+        50,
+        60,
+        70,
+        110,
+        140,
+        200,
+        300
+      ],
+      "bands": [
+        {
+          "index": 0,
+          "key": "hypoglycemia_extreme",
+          "label": "Hipoglicemia extrema",
+          "severity": "Extremo",
+          "color": "#7f1d1d",
+          "range": "< 40"
+        },
+        {
+          "index": 1,
+          "key": "hypoglycemia_severe",
+          "label": "Hipoglicemia grave",
+          "severity": "Grave",
+          "color": "#dc2626",
+          "range": "40–<50"
+        },
+        {
+          "index": 2,
+          "key": "hypoglycemia_moderate",
+          "label": "Hipoglicemia moderada",
+          "severity": "Crítico",
+          "color": "#ea580c",
+          "range": "50–<60"
+        },
+        {
+          "index": 3,
+          "key": "hypoglycemia_alert",
+          "label": "Alerta de hipoglicemia",
+          "severity": "Alerta",
+          "color": "#ca8a04",
+          "range": "60–<70"
+        },
+        {
+          "index": 4,
+          "key": "normoglycemia",
+          "label": "Normoglicemia / No alvo",
+          "severity": "Ideal",
+          "color": "#16a34a",
+          "range": "70–110"
+        },
+        {
+          "index": 5,
+          "key": "hyperglycemia_mild",
+          "label": "Hiperglicemia leve",
+          "severity": "Alerta",
+          "color": "#ca8a04",
+          "range": ">110–140"
+        },
+        {
+          "index": 6,
+          "key": "hyperglycemia_moderate",
+          "label": "Hiperglicemia moderada",
+          "severity": "Crítico",
+          "color": "#ea580c",
+          "range": ">140–200"
+        },
+        {
+          "index": 7,
+          "key": "hyperglycemia_severe",
+          "label": "Hiperglicemia grave",
+          "severity": "Grave",
+          "color": "#dc2626",
+          "range": ">200–300"
+        },
+        {
+          "index": 8,
+          "key": "hyperglycemia_extreme",
+          "label": "Hiperglicemia extrema",
+          "severity": "Extremo",
+          "color": "#7f1d1d",
+          "range": "> 300"
+        }
+      ],
+      "classification": [
+        {
+          "glucose": 20,
+          "index": 0,
+          "label": "Hipoglicemia extrema",
+          "severity": "Extremo"
+        },
+        {
+          "glucose": 35,
+          "index": 0,
+          "label": "Hipoglicemia extrema",
+          "severity": "Extremo"
+        },
+        {
+          "glucose": 39,
+          "index": 0,
+          "label": "Hipoglicemia extrema",
+          "severity": "Extremo"
+        },
+        {
+          "glucose": 40,
+          "index": 1,
+          "label": "Hipoglicemia grave",
+          "severity": "Grave"
+        },
+        {
+          "glucose": 45,
+          "index": 1,
+          "label": "Hipoglicemia grave",
+          "severity": "Grave"
+        },
+        {
+          "glucose": 49,
+          "index": 1,
+          "label": "Hipoglicemia grave",
+          "severity": "Grave"
+        },
+        {
+          "glucose": 50,
+          "index": 2,
+          "label": "Hipoglicemia moderada",
+          "severity": "Crítico"
+        },
+        {
+          "glucose": 55,
+          "index": 2,
+          "label": "Hipoglicemia moderada",
+          "severity": "Crítico"
+        },
+        {
+          "glucose": 59,
+          "index": 2,
+          "label": "Hipoglicemia moderada",
+          "severity": "Crítico"
+        },
+        {
+          "glucose": 60,
+          "index": 3,
+          "label": "Alerta de hipoglicemia",
+          "severity": "Alerta"
+        },
+        {
+          "glucose": 65,
+          "index": 3,
+          "label": "Alerta de hipoglicemia",
+          "severity": "Alerta"
+        },
+        {
+          "glucose": 69,
+          "index": 3,
+          "label": "Alerta de hipoglicemia",
+          "severity": "Alerta"
+        },
+        {
+          "glucose": 70,
+          "index": 4,
+          "label": "Normoglicemia / No alvo",
+          "severity": "Ideal"
+        },
+        {
+          "glucose": 75,
+          "index": 4,
+          "label": "Normoglicemia / No alvo",
+          "severity": "Ideal"
+        },
+        {
+          "glucose": 79,
+          "index": 4,
+          "label": "Normoglicemia / No alvo",
+          "severity": "Ideal"
+        },
+        {
+          "glucose": 80,
+          "index": 4,
+          "label": "Normoglicemia / No alvo",
+          "severity": "Ideal"
+        },
+        {
+          "glucose": 95,
+          "index": 4,
+          "label": "Normoglicemia / No alvo",
+          "severity": "Ideal"
+        },
+        {
+          "glucose": 110,
+          "index": 4,
+          "label": "Normoglicemia / No alvo",
+          "severity": "Ideal"
+        },
+        {
+          "glucose": 111,
+          "index": 5,
+          "label": "Hiperglicemia leve",
+          "severity": "Alerta"
+        },
+        {
+          "glucose": 115,
+          "index": 5,
+          "label": "Hiperglicemia leve",
+          "severity": "Alerta"
+        },
+        {
+          "glucose": 130,
+          "index": 5,
+          "label": "Hiperglicemia leve",
+          "severity": "Alerta"
+        },
+        {
+          "glucose": 131,
+          "index": 5,
+          "label": "Hiperglicemia leve",
+          "severity": "Alerta"
+        },
+        {
+          "glucose": 140,
+          "index": 5,
+          "label": "Hiperglicemia leve",
+          "severity": "Alerta"
+        },
+        {
+          "glucose": 141,
+          "index": 6,
+          "label": "Hiperglicemia moderada",
+          "severity": "Crítico"
+        },
+        {
+          "glucose": 150,
+          "index": 6,
+          "label": "Hiperglicemia moderada",
+          "severity": "Crítico"
+        },
+        {
+          "glucose": 200,
+          "index": 6,
+          "label": "Hiperglicemia moderada",
+          "severity": "Crítico"
+        },
+        {
+          "glucose": 201,
+          "index": 7,
+          "label": "Hiperglicemia grave",
+          "severity": "Grave"
+        },
+        {
+          "glucose": 220,
+          "index": 7,
+          "label": "Hiperglicemia grave",
+          "severity": "Grave"
+        },
+        {
+          "glucose": 300,
+          "index": 7,
+          "label": "Hiperglicemia grave",
+          "severity": "Grave"
+        },
+        {
+          "glucose": 301,
+          "index": 8,
+          "label": "Hiperglicemia extrema",
+          "severity": "Extremo"
+        },
+        {
+          "glucose": 320,
+          "index": 8,
+          "label": "Hiperglicemia extrema",
+          "severity": "Extremo"
+        },
+        {
+          "glucose": 350,
+          "index": 8,
+          "label": "Hiperglicemia extrema",
+          "severity": "Extremo"
+        },
+        {
+          "glucose": 351,
+          "index": 8,
+          "label": "Hiperglicemia extrema",
+          "severity": "Extremo"
+        },
+        {
+          "glucose": 360,
+          "index": 8,
+          "label": "Hiperglicemia extrema",
+          "severity": "Extremo"
+        },
+        {
+          "glucose": 600,
+          "index": 8,
+          "label": "Hiperglicemia extrema",
+          "severity": "Extremo"
+        }
+      ]
+    },
+    "base_custom": {
+      "name": "Personalizada — base inicial",
+      "bounds": [
+        40,
+        50,
+        70,
+        80,
+        130,
+        200,
+        300,
+        350
+      ],
+      "bands": [
+        {
+          "index": 0,
+          "key": "hypoglycemia_extreme",
+          "label": "Hipoglicemia extrema",
+          "severity": "Extremo",
+          "color": "#7f1d1d",
+          "range": "< 40"
+        },
+        {
+          "index": 1,
+          "key": "hypoglycemia_severe",
+          "label": "Hipoglicemia grave",
+          "severity": "Grave",
+          "color": "#dc2626",
+          "range": "40–<50"
+        },
+        {
+          "index": 2,
+          "key": "hypoglycemia_moderate",
+          "label": "Hipoglicemia moderada",
+          "severity": "Crítico",
+          "color": "#ea580c",
+          "range": "50–<70"
+        },
+        {
+          "index": 3,
+          "key": "hypoglycemia_alert",
+          "label": "Alerta de hipoglicemia",
+          "severity": "Alerta",
+          "color": "#ca8a04",
+          "range": "70–<80"
+        },
+        {
+          "index": 4,
+          "key": "normoglycemia",
+          "label": "Normoglicemia / No alvo",
+          "severity": "Ideal",
+          "color": "#16a34a",
+          "range": "80–130"
+        },
+        {
+          "index": 5,
+          "key": "hyperglycemia_mild",
+          "label": "Hiperglicemia leve",
+          "severity": "Alerta",
+          "color": "#ca8a04",
+          "range": ">130–200"
+        },
+        {
+          "index": 6,
+          "key": "hyperglycemia_moderate",
+          "label": "Hiperglicemia moderada",
+          "severity": "Crítico",
+          "color": "#ea580c",
+          "range": ">200–300"
+        },
+        {
+          "index": 7,
+          "key": "hyperglycemia_severe",
+          "label": "Hiperglicemia grave",
+          "severity": "Grave",
+          "color": "#dc2626",
+          "range": ">300–350"
+        },
+        {
+          "index": 8,
+          "key": "hyperglycemia_extreme",
+          "label": "Hiperglicemia extrema",
+          "severity": "Extremo",
+          "color": "#7f1d1d",
+          "range": "> 350"
+        }
+      ],
+      "classification": [
+        {
+          "glucose": 20,
+          "index": 0,
+          "label": "Hipoglicemia extrema",
+          "severity": "Extremo"
+        },
+        {
+          "glucose": 35,
+          "index": 0,
+          "label": "Hipoglicemia extrema",
+          "severity": "Extremo"
+        },
+        {
+          "glucose": 39,
+          "index": 0,
+          "label": "Hipoglicemia extrema",
+          "severity": "Extremo"
+        },
+        {
+          "glucose": 40,
+          "index": 1,
+          "label": "Hipoglicemia grave",
+          "severity": "Grave"
+        },
+        {
+          "glucose": 45,
+          "index": 1,
+          "label": "Hipoglicemia grave",
+          "severity": "Grave"
+        },
+        {
+          "glucose": 49,
+          "index": 1,
+          "label": "Hipoglicemia grave",
+          "severity": "Grave"
+        },
+        {
+          "glucose": 50,
+          "index": 2,
+          "label": "Hipoglicemia moderada",
+          "severity": "Crítico"
+        },
+        {
+          "glucose": 55,
+          "index": 2,
+          "label": "Hipoglicemia moderada",
+          "severity": "Crítico"
+        },
+        {
+          "glucose": 59,
+          "index": 2,
+          "label": "Hipoglicemia moderada",
+          "severity": "Crítico"
+        },
+        {
+          "glucose": 60,
+          "index": 2,
+          "label": "Hipoglicemia moderada",
+          "severity": "Crítico"
+        },
+        {
+          "glucose": 65,
+          "index": 2,
+          "label": "Hipoglicemia moderada",
+          "severity": "Crítico"
+        },
+        {
+          "glucose": 69,
+          "index": 2,
+          "label": "Hipoglicemia moderada",
+          "severity": "Crítico"
+        },
+        {
+          "glucose": 70,
+          "index": 3,
+          "label": "Alerta de hipoglicemia",
+          "severity": "Alerta"
+        },
+        {
+          "glucose": 75,
+          "index": 3,
+          "label": "Alerta de hipoglicemia",
+          "severity": "Alerta"
+        },
+        {
+          "glucose": 79,
+          "index": 3,
+          "label": "Alerta de hipoglicemia",
+          "severity": "Alerta"
+        },
+        {
+          "glucose": 80,
+          "index": 4,
+          "label": "Normoglicemia / No alvo",
+          "severity": "Ideal"
+        },
+        {
+          "glucose": 95,
+          "index": 4,
+          "label": "Normoglicemia / No alvo",
+          "severity": "Ideal"
+        },
+        {
+          "glucose": 110,
+          "index": 4,
+          "label": "Normoglicemia / No alvo",
+          "severity": "Ideal"
+        },
+        {
+          "glucose": 111,
+          "index": 4,
+          "label": "Normoglicemia / No alvo",
+          "severity": "Ideal"
+        },
+        {
+          "glucose": 115,
+          "index": 4,
+          "label": "Normoglicemia / No alvo",
+          "severity": "Ideal"
+        },
+        {
+          "glucose": 130,
+          "index": 4,
+          "label": "Normoglicemia / No alvo",
+          "severity": "Ideal"
+        },
+        {
+          "glucose": 131,
+          "index": 5,
+          "label": "Hiperglicemia leve",
+          "severity": "Alerta"
+        },
+        {
+          "glucose": 140,
+          "index": 5,
+          "label": "Hiperglicemia leve",
+          "severity": "Alerta"
+        },
+        {
+          "glucose": 141,
+          "index": 5,
+          "label": "Hiperglicemia leve",
+          "severity": "Alerta"
+        },
+        {
+          "glucose": 150,
+          "index": 5,
+          "label": "Hiperglicemia leve",
+          "severity": "Alerta"
+        },
+        {
+          "glucose": 200,
+          "index": 5,
+          "label": "Hiperglicemia leve",
+          "severity": "Alerta"
+        },
+        {
+          "glucose": 201,
+          "index": 6,
+          "label": "Hiperglicemia moderada",
+          "severity": "Crítico"
+        },
+        {
+          "glucose": 220,
+          "index": 6,
+          "label": "Hiperglicemia moderada",
+          "severity": "Crítico"
+        },
+        {
+          "glucose": 300,
+          "index": 6,
+          "label": "Hiperglicemia moderada",
+          "severity": "Crítico"
+        },
+        {
+          "glucose": 301,
+          "index": 7,
+          "label": "Hiperglicemia grave",
+          "severity": "Grave"
+        },
+        {
+          "glucose": 320,
+          "index": 7,
+          "label": "Hiperglicemia grave",
+          "severity": "Grave"
+        },
+        {
+          "glucose": 350,
+          "index": 7,
+          "label": "Hiperglicemia grave",
+          "severity": "Grave"
+        },
+        {
+          "glucose": 351,
+          "index": 8,
+          "label": "Hiperglicemia extrema",
+          "severity": "Extremo"
+        },
+        {
+          "glucose": 360,
+          "index": 8,
+          "label": "Hiperglicemia extrema",
+          "severity": "Extremo"
+        },
+        {
+          "glucose": 600,
+          "index": 8,
+          "label": "Hiperglicemia extrema",
+          "severity": "Extremo"
+        }
+      ]
+    }
+  },
+  "summary_dataset": {
+    "date": "2026-12-16",
+    "type": "Jejum",
+    "glucose_values": [
+      35,
+      45,
+      55,
+      65,
+      75,
+      80,
+      110,
+      115,
+      130,
+      150,
+      220,
+      320,
+      360
+    ],
+    "expected": {
+      "base_custom": {
+        "in_target_count": 4,
+        "pct_in_target": 31,
+        "distribution_counts": [
+          1,
+          1,
+          2,
+          1,
+          4,
+          1,
+          1,
+          1,
+          1
+        ],
+        "alerts": {
+          "hypoglycemia": {
+            "Alerta": 1,
+            "Crítico": 2,
+            "Grave": 1,
+            "Extremo": 1,
+            "total": 5
+          },
+          "hyperglycemia": {
+            "Alerta": 1,
+            "Crítico": 1,
+            "Grave": 1,
+            "Extremo": 1,
+            "total": 4
+          }
+        }
+      },
+      "standard": {
+        "in_target_count": 3,
+        "pct_in_target": 23,
+        "distribution_counts": [
+          1,
+          1,
+          1,
+          1,
+          3,
+          2,
+          1,
+          1,
+          2
+        ],
+        "alerts": {
+          "hypoglycemia": {
+            "Alerta": 1,
+            "Crítico": 1,
+            "Grave": 1,
+            "Extremo": 1,
+            "total": 4
+          },
+          "hyperglycemia": {
+            "Alerta": 2,
+            "Crítico": 1,
+            "Grave": 1,
+            "Extremo": 2,
+            "total": 6
+          }
+        }
+      }
+    }
+  }
+}

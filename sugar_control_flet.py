@@ -22,9 +22,11 @@ import sys
 from datetime import datetime, date, time, timedelta
 from pathlib import Path
 
+import clinical
+
 APP_NAME = "Sugar Control"
-GLUCOSE_MIN = 20
-GLUCOSE_MAX = 600
+GLUCOSE_MIN = clinical.GLUCOSE_MIN
+GLUCOSE_MAX = clinical.GLUCOSE_MAX
 MAX_BACKUPS = 10
 RECENT_MEASUREMENTS_LIMIT = 5
 MEASUREMENTS_PAGE_SIZE = 50
@@ -133,7 +135,9 @@ def init_db():
     
     hba1c_data = [(4.0,68),(5.0,97),(5.5,111),(6.0,126),(6.5,140),(7.0,154),(7.5,169),(8.0,183),(8.5,197),(9.0,212),(9.5,226),(10.0,240),(10.5,255),(11.0,269),(12.0,298)]
     c.executemany("INSERT OR IGNORE INTO hba1c_reference (hba1c_pct, avg_glucose_mgdl) VALUES (?, ?)", hba1c_data)
-    
+
+    _init_clinical_scales(conn)
+
     conn.commit()
     conn.close()
 
@@ -147,6 +151,330 @@ def estimate_hba1c(glucose):
     if glucose is None:
         return None
     return round(((glucose + 46.7) / 28.7) * 10) / 10
+
+# ===== CLINICAL SCALES =====
+def _scale_band_rows(bounds):
+    """Linhas (índice, inferior, superior, inferior_inclusivo, superior_inclusivo)."""
+    b = clinical.validate_bounds(bounds)
+    return [
+        (0, None, b[0], 0, 0),
+        (1, b[0], b[1], 1, 0),
+        (2, b[1], b[2], 1, 0),
+        (3, b[2], b[3], 1, 0),
+        (4, b[3], b[4], 1, 1),
+        (5, b[4], b[5], 0, 1),
+        (6, b[5], b[6], 0, 1),
+        (7, b[6], b[7], 0, 1),
+        (8, b[7], None, 0, 0),
+    ]
+
+
+def _replace_scale_bands(conn, scale_id, bounds):
+    conn.execute("DELETE FROM clinical_scale_bands WHERE scale_id = ?", (scale_id,))
+    conn.executemany(
+        "INSERT INTO clinical_scale_bands "
+        "(scale_id, band_index, lower_value, upper_value, lower_inclusive, upper_inclusive) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        [(scale_id, *row) for row in _scale_band_rows(bounds)],
+    )
+
+
+def _insert_scale(conn, name, kind, bounds, is_active=False):
+    cursor = conn.execute(
+        "INSERT INTO clinical_scales (name, kind, is_system, is_active) VALUES (?, ?, ?, ?)",
+        (name, kind, 1 if kind == "standard" else 0, 1 if is_active else 0),
+    )
+    scale_id = cursor.lastrowid
+    _replace_scale_bands(conn, scale_id, bounds)
+    return scale_id
+
+
+def _init_clinical_scales(conn):
+    """Cria/migra as tabelas de escalas sem destruir dados existentes.
+
+    Idempotente: pode correr em cada arranque e após restaurar/importar um
+    backup antigo (sem tabelas de escalas), preservando as medições.
+    """
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS clinical_scales (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            kind TEXT NOT NULL CHECK (kind IN ('standard', 'custom')),
+            is_system INTEGER NOT NULL DEFAULT 0,
+            is_active INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE TABLE IF NOT EXISTS clinical_scale_bands (
+            scale_id INTEGER NOT NULL REFERENCES clinical_scales(id) ON DELETE CASCADE,
+            band_index INTEGER NOT NULL,
+            lower_value INTEGER,
+            upper_value INTEGER,
+            lower_inclusive INTEGER NOT NULL DEFAULT 0,
+            upper_inclusive INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (scale_id, band_index)
+        );
+    """)
+
+    # Escala padrão fixa: criar se faltar e repor sempre os valores oficiais.
+    standard = conn.execute(
+        "SELECT id FROM clinical_scales WHERE kind = 'standard' ORDER BY id LIMIT 1"
+    ).fetchone()
+    if standard is None:
+        name = clinical.STANDARD_SCALE_NAME
+        if conn.execute(
+            "SELECT 1 FROM clinical_scales WHERE name = ? COLLATE NOCASE", (name,)
+        ).fetchone():
+            name = f"{name} (sistema)"
+        standard_id = _insert_scale(conn, name, "standard", clinical.STANDARD_BOUNDS)
+    else:
+        standard_id = standard[0]
+        conn.execute(
+            "UPDATE clinical_scales SET is_system = 1 WHERE id = ?", (standard_id,)
+        )
+        _replace_scale_bands(conn, standard_id, clinical.STANDARD_BOUNDS)
+
+    # Primeira personalizável (base de Carlos) só quando ainda não há nenhuma.
+    custom_count = conn.execute(
+        "SELECT COUNT(*) FROM clinical_scales WHERE kind = 'custom'"
+    ).fetchone()[0]
+    base_id = None
+    if custom_count == 0:
+        base_id = _insert_scale(
+            conn, clinical.BASE_CUSTOM_SCALE_NAME, "custom", clinical.BASE_CUSTOM_BOUNDS
+        )
+
+    # Garantir exatamente uma escala ativa, sem trocar a escolha do utilizador.
+    active_ids = [
+        r[0] for r in conn.execute(
+            "SELECT id FROM clinical_scales WHERE is_active = 1 ORDER BY id"
+        ).fetchall()
+    ]
+    if len(active_ids) != 1:
+        if active_ids:
+            keep = active_ids[0]
+        elif base_id is not None:
+            keep = base_id
+        else:
+            row = conn.execute(
+                "SELECT id FROM clinical_scales WHERE kind = 'custom' ORDER BY id LIMIT 1"
+            ).fetchone()
+            keep = row[0] if row else standard_id
+        conn.execute("UPDATE clinical_scales SET is_active = 0")
+        conn.execute("UPDATE clinical_scales SET is_active = 1 WHERE id = ?", (keep,))
+
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_clinical_scales_one_active "
+        "ON clinical_scales(is_active) WHERE is_active = 1"
+    )
+
+
+def _scale_dict(conn, row):
+    scale_id, name, kind, is_system, is_active = row
+    band_rows = conn.execute(
+        "SELECT upper_value FROM clinical_scale_bands "
+        "WHERE scale_id = ? AND upper_value IS NOT NULL ORDER BY band_index",
+        (scale_id,),
+    ).fetchall()
+    bounds = clinical.validate_bounds([r[0] for r in band_rows])
+    return {
+        "id": scale_id,
+        "name": name,
+        "kind": kind,
+        "is_system": bool(is_system),
+        "is_active": bool(is_active),
+        "bounds": list(bounds),
+        "bands": clinical.describe_bands(bounds),
+    }
+
+
+_SCALE_COLUMNS = "id, name, kind, is_system, is_active"
+
+
+def _fetch_scale(conn, scale_id):
+    row = conn.execute(
+        f"SELECT {_SCALE_COLUMNS} FROM clinical_scales WHERE id = ?", (scale_id,)
+    ).fetchone()
+    if row is None:
+        raise ValueError("Escala não encontrada.")
+    return _scale_dict(conn, row)
+
+
+def _validate_scale_name(conn, name, exclude_id=None):
+    clean = str(name or "").strip()
+    if not clean:
+        raise ValueError("Informe um nome para a escala.")
+    if len(clean) > 80:
+        raise ValueError("O nome da escala deve ter no máximo 80 caracteres.")
+    if clean.casefold() == clinical.STANDARD_SCALE_NAME.casefold() and exclude_id is None:
+        raise ValueError(f"O nome '{clinical.STANDARD_SCALE_NAME}' está reservado.")
+    query = "SELECT id FROM clinical_scales WHERE name = ? COLLATE NOCASE"
+    params = [clean]
+    if exclude_id is not None:
+        query += " AND id != ?"
+        params.append(exclude_id)
+    if conn.execute(query, params).fetchone():
+        raise ValueError(f"Já existe uma escala com o nome '{clean}'.")
+    return clean
+
+
+def list_scales():
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            f"SELECT {_SCALE_COLUMNS} FROM clinical_scales "
+            "ORDER BY CASE kind WHEN 'standard' THEN 0 ELSE 1 END, name COLLATE NOCASE"
+        ).fetchall()
+        return [_scale_dict(conn, row) for row in rows]
+    finally:
+        conn.close()
+
+
+def get_scale(scale_id):
+    conn = get_conn()
+    try:
+        return _fetch_scale(conn, scale_id)
+    finally:
+        conn.close()
+
+
+def get_active_scale():
+    conn = get_conn()
+    try:
+        has_table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'clinical_scales'"
+        ).fetchone()
+        if not has_table:
+            conn.close()
+            init_db()
+            conn = get_conn()
+        row = conn.execute(
+            f"SELECT {_SCALE_COLUMNS} FROM clinical_scales WHERE is_active = 1 LIMIT 1"
+        ).fetchone()
+        if row is None:
+            conn.close()
+            init_db()
+            conn = get_conn()
+            row = conn.execute(
+                f"SELECT {_SCALE_COLUMNS} FROM clinical_scales WHERE is_active = 1 LIMIT 1"
+            ).fetchone()
+        return _scale_dict(conn, row)
+    finally:
+        conn.close()
+
+
+def create_scale(name, bounds=None):
+    bounds = clinical.validate_bounds(
+        clinical.BASE_CUSTOM_BOUNDS if bounds is None else bounds
+    )
+    conn = get_conn()
+    try:
+        clean_name = _validate_scale_name(conn, name)
+        scale_id = _insert_scale(conn, clean_name, "custom", bounds)
+        conn.commit()
+        return _fetch_scale(conn, scale_id)
+    finally:
+        conn.close()
+
+
+def update_scale(scale_id, name=None, bounds=None):
+    if name is None and bounds is None:
+        raise ValueError("Informe o nome ou os limites a atualizar.")
+    conn = get_conn()
+    try:
+        scale = _fetch_scale(conn, scale_id)
+        if scale["kind"] == "standard":
+            raise ValueError("A escala padrão médica é fixa e não pode ser editada.")
+        if name is not None:
+            clean_name = _validate_scale_name(conn, name, exclude_id=scale_id)
+            conn.execute(
+                "UPDATE clinical_scales SET name = ?, updated_at = datetime('now') WHERE id = ?",
+                (clean_name, scale_id),
+            )
+        if bounds is not None:
+            _replace_scale_bands(conn, scale_id, clinical.validate_bounds(bounds))
+            conn.execute(
+                "UPDATE clinical_scales SET updated_at = datetime('now') WHERE id = ?",
+                (scale_id,),
+            )
+        conn.commit()
+        return _fetch_scale(conn, scale_id)
+    finally:
+        conn.close()
+
+
+def delete_scale(scale_id):
+    conn = get_conn()
+    try:
+        scale = _fetch_scale(conn, scale_id)
+        if scale["kind"] == "standard":
+            raise ValueError("A escala padrão médica não pode ser excluída.")
+        if scale["is_active"]:
+            raise ValueError(
+                "A escala ativa não pode ser excluída. Ative outra escala primeiro."
+            )
+        conn.execute("DELETE FROM clinical_scales WHERE id = ?", (scale_id,))
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
+def duplicate_scale(scale_id, new_name=None):
+    conn = get_conn()
+    try:
+        scale = _fetch_scale(conn, scale_id)
+        if new_name is None:
+            base_name = f"Cópia de {scale['name']}"
+            candidate = base_name
+            suffix = 2
+            while conn.execute(
+                "SELECT 1 FROM clinical_scales WHERE name = ? COLLATE NOCASE",
+                (candidate,),
+            ).fetchone():
+                candidate = f"{base_name} ({suffix})"
+                suffix += 1
+            clean_name = candidate
+        else:
+            clean_name = _validate_scale_name(conn, new_name)
+        new_id = _insert_scale(conn, clean_name, "custom", scale["bounds"])
+        conn.commit()
+        return _fetch_scale(conn, new_id)
+    finally:
+        conn.close()
+
+
+def activate_scale(scale_id):
+    conn = get_conn()
+    try:
+        _fetch_scale(conn, scale_id)
+        conn.execute("UPDATE clinical_scales SET is_active = 0 WHERE is_active = 1")
+        conn.execute(
+            "UPDATE clinical_scales SET is_active = 1, updated_at = datetime('now') WHERE id = ?",
+            (scale_id,),
+        )
+        conn.commit()
+        return _fetch_scale(conn, scale_id)
+    finally:
+        conn.close()
+
+
+def reset_scale(scale_id):
+    """Repõe os valores base (personalização inicial) numa escala personalizável."""
+    conn = get_conn()
+    try:
+        scale = _fetch_scale(conn, scale_id)
+        if scale["kind"] == "standard":
+            raise ValueError("A escala padrão médica já tem os valores oficiais fixos.")
+        _replace_scale_bands(conn, scale_id, clinical.BASE_CUSTOM_BOUNDS)
+        conn.execute(
+            "UPDATE clinical_scales SET updated_at = datetime('now') WHERE id = ?",
+            (scale_id,),
+        )
+        conn.commit()
+        return _fetch_scale(conn, scale_id)
+    finally:
+        conn.close()
 
 # ===== DATA ACCESS =====
 def get_types():
@@ -564,6 +892,7 @@ def restore_backup(backup_path):
     if not os.path.exists(backup_path):
         raise FileNotFoundError(f"Backup não encontrado: {backup_path}")
     _replace_db_from(backup_path)
+    init_db()  # migra bases antigas (ex.: cria as tabelas de escalas)
     return True
 
 
@@ -581,6 +910,7 @@ def import_backup(src_path):
     if not os.path.exists(src_path):
         raise FileNotFoundError(f"Arquivo não encontrado: {src_path}")
     _replace_db_from(src_path)
+    init_db()  # migra bases antigas (ex.: cria as tabelas de escalas)
     return True
 
 
@@ -591,7 +921,9 @@ def get_backup_dir():
 def get_db_path():
     return DB_PATH
 
-def generate_simple_pdf(dest_path, title, summary, measurements):
+def generate_simple_pdf(dest_path, title, summary, measurements, scale=None):
+    if scale is None:
+        scale = get_active_scale()
     def pdf_text(value):
         text = str(value).replace("\r", " ").replace("\n", " ")
         return text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
@@ -616,6 +948,7 @@ def generate_simple_pdf(dest_path, title, summary, measurements):
         f"Média: {summary.get('avg_glucose', 0)} mg/dL",
         f"HbA1c estimada: {summary.get('hba1c_estimated') or '—'}%",
         f"Percentual no alvo: {summary.get('pct_in_target', 0)}%",
+        f"Escala ativa: {scale['name']}",
         "",
     ]
     for row in measurements:
@@ -626,10 +959,12 @@ def generate_simple_pdf(dest_path, title, summary, measurements):
             f"{row['glucose']} mg/dL{(' - ' + comment) if comment else ''}"
         )
         lines.extend(wrap_line(entry))
-        if row["glucose"] < 70:
-            lines.append("  Comentário: valor abaixo de 70 mg/dL; verificar possível hipoglicemia.")
-        elif row["glucose"] > 250:
-            lines.append("  Comentário: valor elevado; acompanhar orientação médica.")
+        band = clinical.classify(row["glucose"], scale["bounds"])
+        if band["severity"] != "Ideal":
+            lines.append(
+                f"  Comentário: {band['label']} ({band['severity']}); "
+                "acompanhar orientação médica."
+            )
 
     pages_ops = []
 
@@ -725,6 +1060,11 @@ def _json_values(raw):
 
 def get_summary(filters=None):
     filters = filters or {}
+    # Uma só escala ativa classifica tudo: % no alvo, alertas e distribuição
+    # seguem as suas faixas e os mesmos rótulos médicos, seja a padrão
+    # internacional ou uma personalizável.
+    active_scale = get_active_scale()
+    scale_bounds = active_scale["bounds"]
     conn = get_conn()
     try:
         where = "WHERE 1=1"
@@ -761,51 +1101,17 @@ def get_summary(filters=None):
 
         avg_glucose = general[1] or 0
         hba1c = estimate_hba1c(avg_glucose) if avg_glucose else None
+        # Apenas informativo no cartão HbA1c; já não define alvo nem alertas.
         is_diabetic = bool(hba1c is not None and hba1c >= 6.5)
 
-        target_min = 80 if is_diabetic else 70
-        target_max = 140 if is_diabetic else 100
-        target_expr = ("glucose BETWEEN ? AND ?" if is_diabetic
-                       else "(mt.name = 'Jejum' AND glucose BETWEEN 70 AND 100) OR (mt.name != 'Jejum' AND glucose < 140)")
-        in_target_q = f"""
-            SELECT COUNT(*) FROM measurements m
-            JOIN measurement_types mt ON m.type_id = mt.id
-            {where} AND ({target_expr})
-        """
-        in_target_params = params + ([target_min, target_max] if is_diabetic else [])
-        in_target = conn.execute(in_target_q, in_target_params).fetchone()[0]
-
-        alerts = {"hipo_alerta": 0, "hiper_alerta": 0, "grave": 0, "gravissimo": 0}
-        if is_diabetic:
-            alert_row = conn.execute(f"""
-                SELECT SUM(CASE WHEN glucose < 70 THEN 1 ELSE 0 END),
-                       SUM(CASE WHEN glucose > 180 AND glucose <= 250 THEN 1 ELSE 0 END),
-                       SUM(CASE WHEN glucose > 250 AND glucose <= 300 THEN 1 ELSE 0 END),
-                       SUM(CASE WHEN glucose > 300 THEN 1 ELSE 0 END)
-                FROM measurements {where}
-            """, params).fetchone()
-            alerts = {"hipo_alerta": alert_row[0] or 0, "hiper_alerta": alert_row[1] or 0,
-                      "grave": alert_row[2] or 0, "gravissimo": alert_row[3] or 0}
+        glucose_values = [row[0] for row in conn.execute(
+            f"SELECT glucose FROM measurements {where}", params
+        ).fetchall()]
 
         trends = conn.execute(f"""
             SELECT date as period, AVG(glucose) as avg_glucose, COUNT(*) as count
             FROM measurements {where}
             GROUP BY date ORDER BY date
-        """, params).fetchall()
-
-        dist = conn.execute(f"""
-            SELECT CASE
-                WHEN glucose < 70 THEN '<70'
-                WHEN glucose BETWEEN 70 AND 100 THEN '70-100'
-                WHEN glucose BETWEEN 101 AND 140 THEN '101-140'
-                WHEN glucose BETWEEN 141 AND 180 THEN '141-180'
-                WHEN glucose BETWEEN 181 AND 250 THEN '181-250'
-                ELSE '>250'
-            END as range, COUNT(*) as count
-            FROM measurements {where}
-            GROUP BY range ORDER BY
-                CASE range WHEN '<70' THEN 1 WHEN '70-100' THEN 2 WHEN '101-140' THEN 3
-                WHEN '141-180' THEN 4 WHEN '181-250' THEN 5 ELSE 6 END
         """, params).fetchall()
 
         by_type_chart = conn.execute(f"""
@@ -818,6 +1124,32 @@ def get_summary(filters=None):
         conn.close()
 
     total_count = general[0] or 0
+
+    # Distribuição pelas 9 faixas da escala ativa (rótulos médicos iguais
+    # nas duas escalas; só os valores dos intervalos mudam).
+    band_counts = [0] * clinical.BAND_COUNT
+    for value in glucose_values:
+        band_counts[clinical.band_index_for(value, scale_bounds)] += 1
+    distribution = [
+        {**band, "count": band_counts[band["index"]]}
+        for band in clinical.describe_bands(scale_bounds)
+    ]
+    # "% no alvo" é a faixa Ideal (Normoglicemia) da escala ativa,
+    # inclusiva nos dois extremos.
+    in_target = band_counts[4]
+
+    def _severity_counts(band_indexes):
+        counts = {"Alerta": 0, "Crítico": 0, "Grave": 0, "Extremo": 0}
+        for index in band_indexes:
+            counts[distribution[index]["severity"]] += band_counts[index]
+        counts["total"] = sum(counts.values())
+        return counts
+
+    alerts = {
+        "hypoglycemia": _severity_counts(range(0, 4)),
+        "hyperglycemia": _severity_counts(range(5, 9)),
+    }
+
     days_with_measurements = len(trends)
     avg_measurements_per_day = (
         round(total_count / days_with_measurements, 1) if days_with_measurements else 0
@@ -836,10 +1168,15 @@ def get_summary(filters=None):
         "min_glucose": general[2], "max_glucose": general[3],
         "hba1c_estimated": hba1c, "is_diabetic": is_diabetic,
         "pct_in_target": round(in_target / total_count * 100) if total_count else 0,
+        "in_target_count": in_target,
+        "active_scale": {
+            "id": active_scale["id"], "name": active_scale["name"],
+            "kind": active_scale["kind"], "bounds": list(scale_bounds),
+        },
         "alerts": alerts, "last_measurement": last,
         "by_type": [{"type": r[0], "count": r[1], "avg_glucose": round(r[2], 1), "min_glucose": r[3], "max_glucose": r[4]} for r in by_type],
         "trends": [{"period": r[0], "avg_glucose": round(r[1], 1), "count": r[2]} for r in trends],
-        "distribution": [{"range": r[0], "count": r[1]} for r in dist],
+        "distribution": distribution,
         "by_type_chart": [{"type": r[0], "values": _json_values(r[1]), "count": r[2],
                            "avg_glucose": round(r[3], 1), "min_glucose": r[4], "max_glucose": r[5]} for r in by_type_chart],
     }
@@ -975,7 +1312,7 @@ def import_from_excel(path):
             try:
                 date_s = _excel_to_date(date_raw)
                 time_s = _excel_to_time(cell(time_i))
-                glucose = int(float(glucose_raw))
+                glucose = math.floor(float(glucose_raw) + 0.5)
             except (ValueError, TypeError):
                 skipped += 1
                 continue
@@ -991,7 +1328,7 @@ def import_from_excel(path):
                 continue
 
             exists = conn.execute(
-                "SELECT 1 FROM measurements WHERE date = ? AND time = ? AND type_id = ? AND glucose = ? LIMIT 1",
+                "SELECT 1 FROM measurements WHERE date = ? AND substr(time, 1, 5) = ? AND type_id = ? AND glucose = ? LIMIT 1",
                 (date_s, time_s, type_id, glucose),
             ).fetchone()
             if exists:
@@ -1021,6 +1358,7 @@ class SugarControlApp:
         self.page.padding = 0
         
         self.types = get_types()
+        self.active_scale = get_active_scale()
         self.current_filters = {"from": None, "to": None}
         self.summary = None
         self.measurements = []
@@ -1094,6 +1432,7 @@ class SugarControlApp:
             ("Tendências", ft.Icons.SHOW_CHART),
             ("Distribuição", ft.Icons.BAR_CHART),
             ("Por Tipo", ft.Icons.PIE_CHART),
+            ("Configurações", ft.Icons.SETTINGS),
         ]
         self.tab_bar = ft.Row(spacing=5, scroll=ft.ScrollMode.AUTO)
         self.overview_container = self.build_overview()
@@ -1385,6 +1724,8 @@ class SugarControlApp:
             self.tab_content.content = self.build_distribution_chart()
         elif self.tab_index == 4:
             self.tab_content.content = self.build_by_type_chart()
+        elif self.tab_index == 5:
+            self.tab_content.content = self.build_settings()
         else:
             self.tab_content.content = self.overview_container
 
@@ -1556,15 +1897,16 @@ class SugarControlApp:
         data = self.summary.get("distribution", [])
         if not data: return ft.Text("Sem dados")
 
-        colors = {"<70": ft.Colors.RED, "70-100": ft.Colors.GREEN, "101-140": ft.Colors.YELLOW,
-                  "141-180": ft.Colors.ORANGE, "181-250": ft.Colors.RED_400, ">250": ft.Colors.RED_900}
+        # As 9 faixas da escala ativa, com rótulo médico, intervalo e cor
+        # da escala. Sem agrupamento: a lista vertical comporta as 9 linhas.
         max_c = max(d["count"] for d in data) or 1
         rows = []
         for d in data:
-            w = max(4, int(d["count"] / max_c * 420))
+            w = max(4, int(d["count"] / max_c * 420)) if d["count"] else 4
             rows.append(ft.Row([
-                ft.Text(d["range"], width=80, size=12, weight=ft.FontWeight.BOLD),
-                ft.Container(width=w, height=24, bgcolor=colors.get(d["range"], ft.Colors.GREY), border_radius=4),
+                ft.Text(f'{d["label"]} ({d["range"]})', width=280, size=12,
+                        weight=ft.FontWeight.BOLD),
+                ft.Container(width=w, height=24, bgcolor=d.get("color", ft.Colors.GREY), border_radius=4),
                 ft.Text(str(d["count"]), size=12, color=ft.Colors.GREY_700),
             ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER))
 
@@ -1595,6 +1937,7 @@ class SugarControlApp:
         )
     
     def load_data(self):
+        self.active_scale = get_active_scale()
         self.summary = get_summary(self.current_filters)
         self.recent_measurements, _ = get_measurements({
             **self.current_filters,
@@ -1637,11 +1980,23 @@ class SugarControlApp:
             ),
             self.metric_card("HbA1c", f'{s["hba1c_estimated"]}%' if s["hba1c_estimated"] else "—", 
                             subtitle=f"{'Diabético' if s['is_diabetic'] else 'Normal'}" if s["hba1c_estimated"] else None),
-            self.metric_card("% no Alvo", f'{s["pct_in_target"]}%'),
+            self.metric_card(
+                "% no Alvo", f'{s["pct_in_target"]}%',
+                subtitle=f'Escala ativa: {s["active_scale"]["name"]}',
+            ),
         ]
-        if s["is_diabetic"]:
-            alerts = s["alerts"]
-            cards.append(self.metric_card("Alertas", f'⚠️ {alerts["hipo_alerta"]} | ⬆️ {alerts["hiper_alerta"]} | 🔴 {alerts["grave"]} | 💀 {alerts["gravissimo"]}'))
+        alerts = s["alerts"]
+        hypo, hyper = alerts["hypoglycemia"], alerts["hyperglycemia"]
+        cards.append(self.metric_card(
+            "Alertas",
+            f'⚠️ Hipo {hypo["total"]} | ⬆️ Hiper {hyper["total"]}',
+            subtitle=(
+                f'Alerta {hypo["Alerta"] + hyper["Alerta"]} · '
+                f'Crítico {hypo["Crítico"] + hyper["Crítico"]} · '
+                f'Grave {hypo["Grave"] + hyper["Grave"]} · '
+                f'Extremo {hypo["Extremo"] + hyper["Extremo"]}'
+            ),
+        ))
         
         self.summary_cards.controls = [self.card(c) for c in cards]
         
@@ -1687,10 +2042,12 @@ class SugarControlApp:
             ), elevation=2
         )
     
+    def _active_band(self, glucose):
+        scale = getattr(self, "active_scale", None) or get_active_scale()
+        return clinical.classify(glucose, scale["bounds"])
+
     def measurement_card(self, m):
-        color = (ft.Colors.RED if m["glucose"] < 70 else ft.Colors.GREEN if m["glucose"] <= 100 
-                 else ft.Colors.YELLOW if m["glucose"] <= 140 else ft.Colors.ORANGE if m["glucose"] <= 180 
-                 else ft.Colors.RED_400 if m["glucose"] <= 250 else ft.Colors.RED_900)
+        color = self._active_band(m["glucose"])["color"]
         return ft.Card(
             content=ft.Container(
                 content=ft.Row([
@@ -1726,14 +2083,321 @@ class SugarControlApp:
         )
     
     def glucose_label(self, g):
-        if g < 70: return "Hipoglicemia"
-        if g <= 100: return "Normal"
-        if g <= 140: return "OK pós-prandial"
-        if g <= 180: return "Elevado"
-        if g <= 250: return "Muito elevado"
-        if g <= 300: return "Grave"
-        return "Gravíssimo"
+        return self._active_band(g)["label"]
     
+    # ===== SETTINGS: SCALES / BACKUPS / PDF =====
+    def _scale_preview_controls(self, bounds):
+        rows = []
+        for band in clinical.describe_bands(bounds):
+            rows.append(ft.Row([
+                ft.Container(width=14, height=14, bgcolor=band["color"], border_radius=3),
+                ft.Text(band["label"], size=12, width=230),
+                ft.Text(band["severity"], size=12, width=70, color=ft.Colors.GREY_700),
+                ft.Text(f'{band["range"]} mg/dL', size=12, color=ft.Colors.GREY_700),
+            ], spacing=8))
+        return rows
+
+    def _settings_section(self, title, controls):
+        return ft.Card(
+            content=ft.Container(
+                content=ft.Column(
+                    [ft.Text(title, size=18, weight=ft.FontWeight.BOLD), ft.Divider()]
+                    + controls,
+                    spacing=10, tight=True,
+                ),
+                padding=20,
+            ),
+            elevation=2,
+        )
+
+    def build_settings(self):
+        scales = list_scales()
+        active = next((s for s in scales if s["is_active"]), scales[0])
+        self.active_scale = active
+
+        scale_controls = [
+            ft.Text(f'Escala ativa: {active["name"]}', size=14, weight=ft.FontWeight.BOLD),
+            ft.Text(
+                "A escala ativa classifica os cartões de medição e os comentários "
+                "do relatório PDF. A padrão médica é fixa; as personalizáveis "
+                "podem ser criadas, editadas, duplicadas e excluídas.",
+                size=12, color=ft.Colors.GREY_700,
+            ),
+            ft.FilledButton(
+                "Nova escala personalizável", icon=ft.Icons.ADD,
+                bgcolor=ft.Colors.BLUE_600, color=ft.Colors.WHITE,
+                on_click=lambda e: self.show_scale_editor(),
+            ),
+        ]
+        for scale in scales:
+            is_standard = scale["kind"] == "standard"
+            kind_label = "Padrão médica (fixa)" if is_standard else "Personalizável"
+            if scale["is_active"]:
+                kind_label += " · ATIVA"
+            scale_controls.append(ft.Container(
+                content=ft.Column([
+                    ft.Row([
+                        ft.Text(scale["name"], size=15, weight=ft.FontWeight.BOLD),
+                        ft.Text(kind_label, size=12, color=ft.Colors.GREY_600),
+                    ], spacing=10),
+                    ft.Column(self._scale_preview_controls(scale["bounds"]), spacing=3, tight=True),
+                    ft.Row([
+                        ft.TextButton(
+                            "Ativar", icon=ft.Icons.CHECK_CIRCLE,
+                            disabled=scale["is_active"],
+                            on_click=lambda e, sid=scale["id"]: self.activate_scale_ui(sid),
+                        ),
+                        ft.TextButton(
+                            "Editar", icon=ft.Icons.EDIT, disabled=is_standard,
+                            on_click=lambda e, s=scale: self.show_scale_editor(s),
+                        ),
+                        ft.TextButton(
+                            "Duplicar", icon=ft.Icons.CONTENT_COPY,
+                            on_click=lambda e, s=scale: self.show_duplicate_scale_dialog(s),
+                        ),
+                        ft.TextButton(
+                            "Repor base", icon=ft.Icons.RESTART_ALT, disabled=is_standard,
+                            on_click=lambda e, s=scale: self.confirm_reset_scale(s),
+                        ),
+                        ft.TextButton(
+                            "Excluir", icon=ft.Icons.DELETE,
+                            disabled=is_standard or scale["is_active"],
+                            on_click=lambda e, s=scale: self.confirm_delete_scale(s),
+                        ),
+                    ], spacing=4, wrap=True),
+                ], spacing=8, tight=True),
+                padding=12,
+                border=ft.Border.all(1, ft.Colors.GREY_300),
+                border_radius=8,
+            ))
+
+        backups = list_backups()
+        backup_controls = [
+            ft.Text(f"Pasta de backups: {get_backup_dir()}", size=12, color=ft.Colors.GREY_700),
+            ft.Text(
+                f"Banco: {get_db_size() // 1024} KB | Medições: {get_measurements_count()} | "
+                f"Backups guardados: {len(backups)} (máx. {MAX_BACKUPS})",
+                size=12, color=ft.Colors.GREY_700,
+            ),
+            ft.Row([
+                ft.FilledButton("Criar backup agora", icon=ft.Icons.BACKUP,
+                                on_click=lambda e: self.create_backup()),
+                ft.TextButton("Restaurar...", icon=ft.Icons.RESTORE,
+                              on_click=lambda e: self.show_restore_dialog()),
+                ft.TextButton("Exportar...", icon=ft.Icons.DOWNLOAD,
+                              on_click=lambda e: self.export_backup()),
+                ft.TextButton("Importar...", icon=ft.Icons.UPLOAD,
+                              on_click=lambda e: self.import_backup()),
+                ft.TextButton("Abrir pasta", icon=ft.Icons.FOLDER_OPEN,
+                              on_click=lambda e: self.open_backup_folder()),
+                ft.TextButton("Configurar pasta...", icon=ft.Icons.SETTINGS,
+                              on_click=lambda e: self.show_backup_folder_dialog()),
+            ], spacing=4, wrap=True),
+        ]
+        for backup in backups[:5]:
+            backup_controls.append(ft.Text(
+                f"{backup['name']} ({backup['size'] // 1024} KB) - "
+                f"{backup['mtime'].strftime('%d/%m/%Y %H:%M')}",
+                size=12, color=ft.Colors.GREY_600,
+            ))
+
+        pdf_controls = [
+            ft.Text(
+                "Relatórios com os comentários classificados pela escala ativa.",
+                size=12, color=ft.Colors.GREY_700,
+            ),
+            ft.Row([
+                ft.FilledButton("Relatório da semana (PDF)", icon=ft.Icons.PICTURE_AS_PDF,
+                                on_click=lambda e: self._choose_report_period("week")),
+                ft.FilledButton("Relatório do mês (PDF)", icon=ft.Icons.PICTURE_AS_PDF,
+                                on_click=lambda e: self._choose_report_period("month")),
+                ft.TextButton("Escolher período...", icon=ft.Icons.DATE_RANGE,
+                              on_click=lambda e: self.show_report_dialog()),
+            ], spacing=8, wrap=True),
+        ]
+
+        return ft.Column([
+            self._settings_section("Escalas de classificação", scale_controls),
+            self._settings_section("Backups", backup_controls),
+            self._settings_section("Relatórios PDF", pdf_controls),
+        ], spacing=16, scroll=ft.ScrollMode.AUTO, expand=True)
+
+    def _after_scale_change(self, message):
+        self.active_scale = get_active_scale()
+        self.load_data()
+        self._toast(message, ft.Colors.GREEN)
+
+    def activate_scale_ui(self, scale_id):
+        try:
+            scale = activate_scale(scale_id)
+            self._after_scale_change(f'Escala ativa: {scale["name"]}')
+        except Exception as ex:
+            self._toast(str(ex), ft.Colors.RED)
+
+    def _confirm_dialog(self, title, text, action_label, on_confirm):
+        def confirm(_e):
+            self.page.pop_dialog()
+            on_confirm()
+
+        dlg = ft.AlertDialog(
+            title=ft.Text(title),
+            content=ft.Text(text),
+            actions=[
+                ft.TextButton("Cancelar", on_click=lambda _e: self.page.pop_dialog()),
+                ft.FilledButton(action_label, on_click=confirm, bgcolor=ft.Colors.RED),
+            ],
+            actions_alignment=ft.MainAxisAlignment.END,
+        )
+        self.page.show_dialog(dlg)
+        return dlg
+
+    def confirm_delete_scale(self, scale):
+        def do_delete():
+            try:
+                delete_scale(scale["id"])
+                self._after_scale_change(f'Escala excluída: {scale["name"]}')
+            except Exception as ex:
+                self._toast(str(ex), ft.Colors.RED)
+
+        self._confirm_dialog(
+            "Excluir escala",
+            f'Excluir a escala "{scale["name"]}"? Esta ação não pode ser desfeita.',
+            "Excluir", do_delete,
+        )
+
+    def confirm_reset_scale(self, scale):
+        def do_reset():
+            try:
+                reset_scale(scale["id"])
+                self._after_scale_change(f'Valores base repostos: {scale["name"]}')
+            except Exception as ex:
+                self._toast(str(ex), ft.Colors.RED)
+
+        self._confirm_dialog(
+            "Repor valores base",
+            f'Repor os intervalos base na escala "{scale["name"]}"?',
+            "Repor", do_reset,
+        )
+
+    def show_duplicate_scale_dialog(self, scale):
+        name_field = ft.TextField(
+            label="Nome da nova escala", value=f'Cópia de {scale["name"]}', expand=True,
+        )
+
+        def save(_e):
+            try:
+                new_scale = duplicate_scale(scale["id"], name_field.value)
+                self.page.pop_dialog()
+                self._after_scale_change(f'Escala criada: {new_scale["name"]}')
+            except Exception as ex:
+                self._toast(str(ex), ft.Colors.RED)
+
+        dlg = ft.AlertDialog(
+            title=ft.Text("Duplicar escala"),
+            content=name_field,
+            actions=[
+                ft.TextButton("Cancelar", on_click=lambda _e: self.page.pop_dialog()),
+                ft.FilledButton("Duplicar", on_click=save),
+            ],
+            actions_alignment=ft.MainAxisAlignment.END,
+        )
+        self.page.show_dialog(dlg)
+        return dlg
+
+    def _build_scale_editor_dialog(self, scale=None):
+        is_new = scale is None
+        bounds = list(clinical.BASE_CUSTOM_BOUNDS if is_new else scale["bounds"])
+        name_field = ft.TextField(
+            label="Nome da escala",
+            value="" if is_new else scale["name"],
+            hint_text="Ex.: A minha escala",
+            expand=True,
+        )
+        boundary_labels = [
+            "Extremo → Grave (baixo)",
+            "Grave → Crítico (baixo)",
+            "Crítico → Alerta (baixo)",
+            "Alerta → Ideal (mínimo ideal)",
+            "Ideal → Alerta (máximo ideal)",
+            "Alerta → Crítico (alto)",
+            "Crítico → Grave (alto)",
+            "Grave → Extremo (alto)",
+        ]
+        boundary_fields = [
+            ft.TextField(
+                label=label, value=str(value), width=230,
+                input_filter=ft.NumbersOnlyInputFilter(),
+                suffix=ft.Text("mg/dL"),
+            )
+            for label, value in zip(boundary_labels, bounds)
+        ]
+        preview = ft.Column(self._scale_preview_controls(bounds), spacing=3, tight=True)
+        error_text = ft.Text("", size=12, color=ft.Colors.RED)
+
+        def read_bounds():
+            values = []
+            for field in boundary_fields:
+                raw = (field.value or "").strip()
+                if not raw:
+                    raise ValueError("Preencha todos os limites da escala.")
+                values.append(int(raw))
+            return clinical.validate_bounds(values)
+
+        def refresh_preview(_e=None):
+            try:
+                preview.controls = self._scale_preview_controls(read_bounds())
+                error_text.value = ""
+            except Exception as ex:
+                error_text.value = str(ex)
+            self._safe_update(preview)
+            self._safe_update(error_text)
+
+        for field in boundary_fields:
+            field.on_change = refresh_preview
+
+        def save(_e):
+            try:
+                new_bounds = read_bounds()
+                if is_new:
+                    saved = create_scale(name_field.value, new_bounds)
+                else:
+                    saved = update_scale(scale["id"], name=name_field.value, bounds=new_bounds)
+                self.page.pop_dialog()
+                self._after_scale_change(f'Escala salva: {saved["name"]}')
+            except Exception as ex:
+                error_text.value = str(ex)
+                self._safe_update(error_text)
+                self._toast(str(ex), ft.Colors.RED)
+
+        content = ft.Column([
+            name_field,
+            ft.Text(
+                "Limites crescentes entre faixas (mg/dL). A faixa Ideal é inclusiva "
+                "nos dois extremos; as restantes seguem os rótulos médicos.",
+                size=12, color=ft.Colors.GREY_700,
+            ),
+            ft.Row(boundary_fields, spacing=10, wrap=True),
+            error_text,
+            ft.Text("Pré-visualização", size=14, weight=ft.FontWeight.BOLD),
+            preview,
+        ], spacing=10, tight=True, scroll=ft.ScrollMode.AUTO)
+
+        return ft.AlertDialog(
+            title=ft.Text("Nova escala personalizável" if is_new else "Editar escala"),
+            content=content,
+            actions=[
+                ft.TextButton("Cancelar", on_click=lambda _e: self.page.pop_dialog()),
+                ft.TextButton("Pré-visualizar", on_click=refresh_preview),
+                ft.FilledButton("Salvar", on_click=save),
+            ],
+            actions_alignment=ft.MainAxisAlignment.END,
+        )
+
+    def show_scale_editor(self, scale=None):
+        dlg = self._build_scale_editor_dialog(scale)
+        self.page.show_dialog(dlg)
+        return dlg
+
     # Events
     def on_sort_change(self, value):
         if value == "date_desc":
@@ -2185,20 +2849,23 @@ class SugarControlApp:
         except Exception as ex:
             self._toast(f"Erro ao importar: {ex}", ft.Colors.RED)
 
+    def _choose_report_period(self, period):
+        self._pending_report_period = period
+        today = date.today()
+        if period == "week":
+            name = f"Sugar-Control-semana-{today.isoformat()}.pdf"
+        else:
+            name = f"Sugar-Control-mes-{today.strftime('%Y-%m')}.pdf"
+        self.save_picker.save_file(
+            file_name=name,
+            allowed_extensions=["pdf"],
+            dialog_title="Salvar relatório PDF",
+        )
+
     def show_report_dialog(self, e=None):
         def choose(period):
             self.page.pop_dialog()
-            self._pending_report_period = period
-            today = date.today()
-            if period == "week":
-                name = f"Sugar-Control-semana-{today.isoformat()}.pdf"
-            else:
-                name = f"Sugar-Control-mes-{today.strftime('%Y-%m')}.pdf"
-            self.save_picker.save_file(
-                file_name=name,
-                allowed_extensions=["pdf"],
-                dialog_title="Salvar relatório PDF",
-            )
+            self._choose_report_period(period)
 
         dlg = ft.AlertDialog(
             title=ft.Text("Emitir relatório PDF"),
