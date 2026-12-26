@@ -23,7 +23,6 @@ npm run build       # compila para dist/
 npm start           # inicia a versão compilada
 npm test             # build e testes Node
 npm run db:init      # cria o schema e os dados de referência
-npm run db:seed      # insere tipos e referências padrão, sem duplicá-los
 npm run import:excel # importa a planilha local descrita abaixo
 ```
 
@@ -62,16 +61,25 @@ Com exceção de `/health`, todos requerem autenticação. Datas usam
 |---|---|
 | `GET /health` | Verifica se o serviço responde; não exige token |
 | `GET /api/types` | Lista tipos de medição |
+| `GET /api/scales` | Lista escalas clínicas (padrão fixa + personalizáveis) com faixas |
+| `GET /api/scales/active` | Escala ativa |
+| `POST /api/scales` | Cria escala personalizável (`name`, `bounds` opcionais) |
+| `GET /api/scales/:id` | Consulta uma escala |
+| `PUT /api/scales/:id` | Edita nome/limites de escala personalizável |
+| `DELETE /api/scales/:id` | Exclui escala personalizável (nunca a ativa nem a padrão) |
+| `POST /api/scales/:id/duplicate` | Duplica uma escala para uma personalizável |
+| `POST /api/scales/:id/activate` | Torna a escala a ativa |
+| `POST /api/scales/:id/reset` | Repõe os valores base numa personalizável |
 | `GET /api/measurements` | Lista medições; aceita `from`, `to`, `type`, `limit` (1–1000), `offset`, `sort` (`asc`/`desc`) e `sort_by` (`date`/`type`/`glucose`) |
 | `GET /api/measurements/:id` | Consulta uma medição |
 | `POST /api/measurements` | Cria uma medição |
 | `PUT /api/measurements/:id` | Atualiza uma medição |
 | `DELETE /api/measurements/:id` | Remove uma medição |
-| `GET /api/dashboard/summary` | Resumo do painel (inclui `days_with_measurements`, `avg_measurements_per_day` e `avg_daily_glucose`); aceita `from` e `to` |
+| `GET /api/dashboard/summary` | Resumo do painel; % no alvo, alertas e distribuição pelas 9 faixas da escala ativa (`active_scale`, `in_target_count`); aceita `from` e `to` |
 | `GET /api/dashboard/trends` | Tendências; aceita `from`, `to` e `interval` (`hour`, `day`, `week`, `month` ou `year`) |
-| `GET /api/dashboard/distribution` | Distribuição por faixas; aceita `from` e `to` |
+| `GET /api/dashboard/distribution` | Distribuição pelas 9 faixas da escala ativa; aceita `from` e `to` |
 | `GET /api/dashboard/by-type` | Agregações por tipo; aceita `from` e `to` |
-| `GET /api/dashboard/weekly` | Agregações por dia da semana e hora; aceita `from` e `to` |
+| `GET /api/dashboard/weekly` | Agregações por dia da semana e hora, classificadas pela escala ativa; aceita `from` e `to` |
 | `POST /api/database/backup` | Cria cópia do banco no caminho `destination` informado |
 | `POST /api/database/export` | Exporta o banco para `destination` |
 | `POST /api/database/import` | Substitui o banco pelo arquivo em `source` |
@@ -96,9 +104,18 @@ das colunas B–F: data, hora, tipo, glicemia e observação. O parser usa
 Se o comando `python` não apontar para o interpretador correto, defina
 `SUGAR_CONTROL_PYTHON` (por exemplo, `..\.venv\Scripts\python.exe`).
 
-O script valida a faixa `20–600 mg/dL` e ignora registros duplicados já existentes
-(`date`, `time`, `type_id` e `glucose`). Esse script é ferramenta de manutenção e
-não é incluído no pacote Electron.
+O caminho da planilha pode ser passado como argumento
+(`npm run import:excel -- caminho/planilha.xlsm`) ou em
+`SUGAR_CONTROL_EXCEL_PATH`. Como no Flet, a glicemia é arredondada (não
+truncada) e a hora é normalizada para `HH:MM`, para a deduplicação
+(`date`, `time`, `type_id` e `glucose`) funcionar entre as duas versões,
+incluindo registos antigos com hora `HH:MM:SS`. Esse script é ferramenta de
+manutenção e não é incluído no pacote Electron.
+
+As escalas ficam nas tabelas `clinical_scales`/`clinical_scale_bands`, com o
+mesmo schema do Flet. A inicialização é idempotente: bases antigas sem
+escalas são migradas sem apagar medições, e bases importadas do Flet mantêm
+escalas e escala ativa.
 
 ## Testes
 

@@ -39,24 +39,6 @@ export function formatDateTime(dateStr: string, timeStr: string): string {
   });
 }
 
-export function getGlucoseColor(glucose: number): string {
-  if (glucose < 70) return 'text-red-600 bg-red-50 border-red-200';
-  if (glucose <= 100) return 'text-green-700 bg-green-50 border-green-200';
-  if (glucose <= 140) return 'text-yellow-700 bg-yellow-50 border-yellow-200';
-  if (glucose <= 180) return 'text-orange-700 bg-orange-50 border-orange-200';
-  if (glucose <= 250) return 'text-red-700 bg-red-50 border-red-200';
-  return 'text-red-900 bg-red-100 border-red-300';
-}
-
-export function getGlucoseLabel(glucose: number): string {
-  if (glucose < 70) return 'Hipoglicemia';
-  if (glucose <= 100) return 'Normal';
-  if (glucose <= 140) return 'Pré-diabetes / Pós-prandial OK';
-  if (glucose <= 180) return 'Elevado';
-  if (glucose <= 250) return 'Muito elevado';
-  return 'Crítico';
-}
-
 export function getHbA1cColor(hba1c: number | null): string {
   if (hba1c === null) return 'text-gray-500';
   if (hba1c < 5.7) return 'text-green-700';

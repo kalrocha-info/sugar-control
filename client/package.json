@@ -57,8 +57,7 @@
       "electron/**/*",
       "!electron/data/**/*",
       "!electron/dist/scripts/**/*",
-      "!electron/dist/db/init.js",
-      "!electron/dist/db/seed.js"
+      "!electron/dist/db/init.js"
     ],
     "extraResources": [
       {

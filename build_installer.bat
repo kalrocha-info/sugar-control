@@ -39,6 +39,13 @@ if exist "%PROJECT_DIR%.venv\Scripts\flet.exe" (
     )
 )
 
+REM clinical.py is imported by sugar_control_flet.py; PyInstaller (via
+REM flet pack) follows the import and bundles the module automatically.
+if not exist "%PROJECT_DIR%clinical.py" (
+    echo ERROR: clinical.py not found
+    exit /b 1
+)
+
 echo.
 echo [1/3] Packaging executable with flet pack...
 flet pack sugar_control_flet.py -n "Sugar Control" -i icon.ico --product-name "Sugar Control" --product-version "%APP_VERSION%" --company-name "CASR-Solutions" --copyright "Copyright (c) 2026 CASR-Solutions" -y

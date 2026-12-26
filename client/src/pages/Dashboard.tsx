@@ -6,11 +6,16 @@ import { ByTypeChart } from '../components/charts/ByTypeChart';
 import { WeeklyHeatmap } from '../components/charts/WeeklyHeatmap';
 import { MeasurementForm } from '../components/forms/MeasurementForm';
 import { DateRangePicker } from '../components/forms/DateRangePicker';
+import { SettingsPanel } from '../components/settings/SettingsPanel';
 import {
   fetchJson,
+  type ByTypeResponse,
   type DashboardSummary,
+  type DistributionResponse,
   type Measurement,
   type MeasurementType,
+  type TrendsResponse,
+  type WeeklyResponse,
 } from '../lib/api';
 import {
   cn,
@@ -21,42 +26,14 @@ import {
   toLocalDateString,
 } from '../lib/utils';
 
-interface TrendsData {
-  period: string;
-  avg_glucose: number;
-  count: number;
-}
-
-interface DistributionData {
-  range: string;
-  count: number;
-}
-
-interface ByTypeData {
-  type: string;
-  display_order: number;
-  count: number;
-  avg_glucose: number;
-  min_glucose: number;
-  max_glucose: number;
-  values: number[];
-}
-
-interface WeeklyData {
-  dow: number;
-  hour: number;
-  avg_glucose: number;
-  count: number;
-}
-
 export function Dashboard() {
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [measurements, setMeasurements] = useState<Measurement[]>([]);
   const [types, setTypes] = useState<MeasurementType[]>([]);
-  const [trends, setTrends] = useState<TrendsData[]>([]);
-  const [distribution, setDistribution] = useState<DistributionData[]>([]);
-  const [byType, setByType] = useState<ByTypeData[]>([]);
-  const [weekly, setWeekly] = useState<WeeklyData[]>([]);
+  const [trends, setTrends] = useState<TrendsResponse['data']>([]);
+  const [distribution, setDistribution] = useState<DistributionResponse['data']>([]);
+  const [byType, setByType] = useState<ByTypeResponse['data']>([]);
+  const [weekly, setWeekly] = useState<WeeklyResponse['data']>([]);
   const [from, setFrom] = useState(() => {
     const d = new Date();
     d.setDate(d.getDate() - 30);
@@ -66,7 +43,7 @@ export function Dashboard() {
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [editingMeasurement, setEditingMeasurement] = useState<Measurement | null>(null);
-  const [activeTab, setActiveTab] = useState<'overview' | 'trends' | 'distribution' | 'bytype' | 'weekly' | 'all'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'trends' | 'distribution' | 'bytype' | 'weekly' | 'all' | 'settings'>('overview');
   const [trendInterval, setTrendInterval] = useState<'hour' | 'day' | 'week' | 'month' | 'year'>('day');
   const [trendChartType, setTrendChartType] = useState<'line' | 'bar'>('line');
   const [measurementSort, setMeasurementSort] = useState<'date-desc' | 'date-asc' | 'type-asc' | 'glucose-desc' | 'glucose-asc'>('date-desc');
@@ -92,10 +69,10 @@ export function Dashboard() {
         fetchJson<DashboardSummary>(`/dashboard/summary${rangeSuffix}`),
         fetchJson<{ data: Measurement[] }>(`/measurements?${listParams.toString()}`),
         fetchJson<MeasurementType[]>(`/types`),
-        fetchJson<{ data: TrendsData[] }>(`/dashboard/trends?${trendParams.toString()}`),
-        fetchJson<{ data: DistributionData[] }>(`/dashboard/distribution${rangeSuffix}`),
-        fetchJson<{ data: ByTypeData[] }>(`/dashboard/by-type${rangeSuffix}`),
-        fetchJson<{ data: WeeklyData[] }>(`/dashboard/weekly${rangeSuffix}`),
+        fetchJson<TrendsResponse>(`/dashboard/trends?${trendParams.toString()}`),
+        fetchJson<DistributionResponse>(`/dashboard/distribution${rangeSuffix}`),
+        fetchJson<ByTypeResponse>(`/dashboard/by-type${rangeSuffix}`),
+        fetchJson<WeeklyResponse>(`/dashboard/weekly${rangeSuffix}`),
       ]);
       setSummary(s);
       setMeasurements(m.data);
@@ -145,52 +122,6 @@ export function Dashboard() {
     void fetchData();
   };
 
-  const runDatabaseAction = async (action: 'backup' | 'export' | 'import') => {
-    const electronApi = (window as any).electronAPI;
-    if (!electronApi) {
-      alert('Importação, exportação e backup estão disponíveis na versão desktop Electron.');
-      return;
-    }
-    try {
-      if (action === 'backup') {
-        await electronApi.databaseBackupNow();
-        alert('Backup automático criado com sucesso.');
-      } else if (action === 'export') {
-        const result = await electronApi.databaseExport();
-        if (!result.canceled) alert(`Banco exportado para:\n${result.path}`);
-      } else {
-        const result = await electronApi.databaseImport();
-        if (!result.canceled) {
-          await fetchData();
-          alert('Banco importado com sucesso.');
-        }
-      }
-    } catch (err) {
-      alert(`Erro: ${err instanceof Error ? err.message : 'Operação indisponível'}`);
-    }
-  };
-
-  const configureBackupDir = async () => {
-    const electronApi = (window as any).electronAPI;
-    if (!electronApi) return;
-    const result = await electronApi.databaseSetBackupDir();
-    if (!result.canceled) alert(`Pasta de backup:\n${result.dir}`);
-  };
-
-  const generatePdfReport = async (period: 'week' | 'month') => {
-    const electronApi = (window as any).electronAPI;
-    if (!electronApi) {
-      alert('Relatório PDF disponível na versão desktop.');
-      return;
-    }
-    try {
-      const result = await electronApi.databaseReportPdf(period);
-      if (!result.canceled) alert(`Relatório criado:\n${result.path}`);
-    } catch (err) {
-      alert(`Erro ao criar relatório: ${err instanceof Error ? err.message : 'Operação indisponível'}`);
-    }
-  };
-
   if (loading) {
     return (
       <div className="flex items-center justify-center h-64">
@@ -208,46 +139,6 @@ export function Dashboard() {
             <h1 className="text-2xl font-bold text-gray-900">Sugar Control</h1>
             <div className="flex flex-wrap items-center gap-3">
               <DateRangePicker from={from} to={to} onChange={handleDateChange} />
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => runDatabaseAction('backup')}
-                  className="px-3 py-2 border border-gray-300 bg-white text-gray-700 font-medium rounded-lg hover:bg-gray-50"
-                  title="Criar backup agora"
-                >
-                  Backup
-                </button>
-                <button
-                  onClick={() => runDatabaseAction('export')}
-                  className="px-3 py-2 border border-gray-300 bg-white text-gray-700 font-medium rounded-lg hover:bg-gray-50"
-                >
-                  Exportar
-                </button>
-                <button
-                  onClick={() => runDatabaseAction('import')}
-                  className="px-3 py-2 border border-gray-300 bg-white text-gray-700 font-medium rounded-lg hover:bg-gray-50"
-                >
-                  Importar
-                </button>
-                <button
-                  onClick={configureBackupDir}
-                  className="px-3 py-2 border border-gray-300 bg-white text-gray-700 font-medium rounded-lg hover:bg-gray-50"
-                  title="Escolher pasta de backups automáticos"
-                >
-                  Pasta
-                </button>
-                <button
-                  onClick={() => generatePdfReport('week')}
-                  className="px-3 py-2 border border-gray-300 bg-white text-gray-700 font-medium rounded-lg hover:bg-gray-50"
-                >
-                  PDF Semana
-                </button>
-                <button
-                  onClick={() => generatePdfReport('month')}
-                  className="px-3 py-2 border border-gray-300 bg-white text-gray-700 font-medium rounded-lg hover:bg-gray-50"
-                >
-                  PDF Mês
-                </button>
-              </div>
               <button
                 onClick={() => {
                   setEditingMeasurement(null);
@@ -303,7 +194,16 @@ export function Dashboard() {
                 {getHbA1cLabel(summary.hba1c_estimated)}
               </span>
             </StatCard>
-            <StatCard title="% no Alvo" value={`${summary.pct_in_target}%`} subtitle={`${summary.by_type.reduce((acc: number, b: { count: number }) => acc + b.count, 0)} medições`} />
+            <StatCard
+              title="% no Alvo"
+              value={`${summary.pct_in_target}%`}
+              subtitle={`Escala ativa: ${summary.active_scale.name} · ${summary.in_target_count} de ${summary.total} medições`}
+            />
+            <StatCard
+              title="Alertas"
+              value={summary.alerts.hypoglycemia.total + summary.alerts.hyperglycemia.total}
+              subtitle={`Hipoglicemia: ${summary.alerts.hypoglycemia.total} · Hiperglicemia: ${summary.alerts.hyperglycemia.total}`}
+            />
           </div>
         )}
 
@@ -318,6 +218,7 @@ export function Dashboard() {
                 { id: 'bytype', label: 'Por Tipo' },
                 { id: 'weekly', label: 'Semanal' },
                 { id: 'all', label: 'Todas as Medições' },
+                { id: 'settings', label: 'Configurações' },
               ].map(tab => (
                 <li key={tab.id} role="presentation">
                   <button
@@ -348,7 +249,7 @@ export function Dashboard() {
                   <h3 className="text-lg font-semibold text-gray-900 mb-4">Últimas Medições</h3>
                   <div className="space-y-3 max-h-96 overflow-y-auto">
                     {measurements.slice(0, 20).map(m => (
-                      <MeasurementCard key={m.id} measurement={m} onDelete={handleDelete} />
+                      <MeasurementCard key={m.id} measurement={m} scale={summary?.active_scale} onDelete={handleDelete} />
                     ))}
                     {measurements.length === 0 && (
                       <p className="text-gray-500 text-center py-8">Nenhuma medição no período</p>
@@ -429,7 +330,7 @@ export function Dashboard() {
 
             {/* Weekly Heatmap */}
             <div role="tabpanel" id="weekly-panel" aria-labelledby="weekly-tab" className={activeTab === 'weekly' ? 'block' : 'hidden'}>
-              <WeeklyHeatmap data={weekly} />
+              <WeeklyHeatmap data={weekly} scale={summary?.active_scale} />
               <p className="mt-4 text-sm text-gray-500 text-center">Heatmap de média glicêmica por dia da semana e hora</p>
             </div>
 
@@ -479,6 +380,10 @@ export function Dashboard() {
                   <p className="text-gray-500 text-center py-8">Nenhuma medição no período</p>
                 )}
               </div>
+            </div>
+            {/* Settings */}
+            <div role="tabpanel" id="settings-panel" aria-labelledby="settings-tab" className={activeTab === 'settings' ? 'block' : 'hidden'}>
+              <SettingsPanel onDataChanged={() => void fetchData()} />
             </div>
           </div>
         </div>

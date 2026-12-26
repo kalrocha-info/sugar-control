@@ -3,7 +3,17 @@
 Alternativa desktop independente da aplicação principal Python/Flet. A
 interface é React/Vite; o processo principal do Electron inicia a API local em
 `server/`. Esta versão usa seu próprio banco SQLite e não sincroniza dados com
-o Flet.
+o Flet, mas o schema é o mesmo: importar/exportar o banco transfere medições e
+escalas entre as duas versões.
+
+Escalas clínicas como no Flet: padrão médica fixa (Ideal `70–110 mg/dL`) e
+personalizáveis múltiplas com nome (base inicial Ideal `80–130 mg/dL`), uma
+ativa de cada vez, mesmos rótulos médicos e só valores diferentes. O separador
+**Configurações** reúne Escalas (listar com pré-visualização, ativar, criar,
+editar intervalos com pré-visualização, duplicar, repor base e excluir),
+Backups e Relatórios PDF. % no alvo, alertas, distribuição, cartões, heatmap
+semanal e comentários do PDF seguem a escala ativa; o relatório semanal cobre
+de segunda-feira a hoje, com nome de ficheiro em português, como no Flet.
 
 ## Requisitos
 

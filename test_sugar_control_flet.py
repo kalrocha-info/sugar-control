@@ -161,11 +161,13 @@ class SugarControlFletTests(unittest.TestCase):
         app.export_backup(backup, exported)
         self.assertTrue(os.path.isfile(exported))
 
-    def test_glucose_label_uses_clinical_70_threshold(self):
+    def test_glucose_label_uses_active_scale(self):
+        # Active by default: Carlos base scale (Ideal 80-130).
         view = app.SugarControlApp.__new__(app.SugarControlApp)
-        self.assertEqual(view.glucose_label(69), "Hipoglicemia")
-        self.assertEqual(view.glucose_label(70), "Normal")
-        self.assertEqual(view.glucose_label(100), "Normal")
+        view.active_scale = app.get_active_scale()
+        self.assertEqual(view.glucose_label(69), "Hipoglicemia moderada")
+        self.assertEqual(view.glucose_label(70), "Alerta de hipoglicemia")
+        self.assertEqual(view.glucose_label(100), "Normoglicemia / No alvo")
 
     def test_pdf_supports_multipage_and_winansi_accents(self):
         dest = os.path.join(self.temp_dir.name, "relatorio.pdf")

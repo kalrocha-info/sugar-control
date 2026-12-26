@@ -2,19 +2,25 @@ import { execFile } from 'node:child_process';
 import { join } from 'path';
 import { fileURLToPath } from 'url';
 import { promisify } from 'node:util';
-import { getDb } from '../db/index.js';
+import { closeDb, getDb, initSchema } from '../db/index.js';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = join(__filename, '..');
 
-const EXCEL_PATH = join(__dirname, '..', '..', '..', '00_MEDICAO-GLICEMIA.xlsm');
+// Caminho por argumento ou ambiente; por omissão, a planilha na raiz do
+// projeto, como antes.
+const EXCEL_PATH =
+  process.argv[2] ||
+  process.env.SUGAR_CONTROL_EXCEL_PATH ||
+  join(__dirname, '..', '..', '..', '00_MEDICAO-GLICEMIA.xlsm');
 
 function estimateHbA1c(glucose: number): number {
   return Math.round(((glucose + 46.7) / 28.7) * 10) / 10;
 }
 
 async function main() {
+  await initSchema();
   const db = await getDb();
 
   console.log('Lendo arquivo Excel:', EXCEL_PATH);
@@ -46,8 +52,11 @@ async function main() {
   let skipped = 0;
 
   for (const [index, row] of parsed.rows.entries()) {
+    // Arredondar (não truncar) e hora HH:MM, como no Flet, para a
+    // deduplicação funcionar entre stacks.
     const glucose = Math.round(Number(row.glucose));
-    if (!row.date || !row.time || !row.type || !Number.isFinite(glucose) || glucose < 20 || glucose > 600) {
+    const time = typeof row.time === 'string' ? row.time.slice(0, 5) : row.time;
+    if (!row.date || !time || !row.type || !Number.isFinite(glucose) || glucose < 20 || glucose > 600) {
       skipped++;
       continue;
     }
@@ -60,8 +69,8 @@ async function main() {
     }
 
     const exists = await db.get(
-      'SELECT 1 FROM measurements WHERE date = ? AND time = ? AND type_id = ? AND glucose = ? LIMIT 1',
-      row.date, row.time, typeId, glucose
+      'SELECT 1 FROM measurements WHERE date = ? AND substr(time, 1, 5) = ? AND type_id = ? AND glucose = ? LIMIT 1',
+      row.date, time, typeId, glucose
     );
     if (exists) {
       skipped++;
@@ -73,13 +82,13 @@ async function main() {
     await db.run(
       `INSERT INTO measurements (date, time, type_id, glucose, notes, hba1c_estimated, created_at)
        VALUES (?, ?, ?, ?, ?, ?, datetime('now'))`,
-      row.date, row.time, typeId, glucose, row.notes, hba1c
+      row.date, time, typeId, glucose, row.notes, hba1c
     );
     imported++;
   }
 
   console.log(`Importação concluída: ${imported} importados, ${skipped} ignorados`);
-  process.exit(0);
+  await closeDb();
 }
 
 main().catch(e => { console.error(e); process.exit(1); });

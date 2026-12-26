@@ -4,6 +4,12 @@ interface ElectronApiResponse {
   data: unknown;
 }
 
+export interface ElectronDatabaseResult {
+  canceled?: boolean;
+  path?: string;
+  dir?: string;
+}
+
 declare global {
   interface Window {
     electronAPI?: {
@@ -11,6 +17,14 @@ declare global {
         endpoint: string,
         options?: { method?: string; body?: string }
       ) => Promise<ElectronApiResponse>;
+      getVersion: () => Promise<string>;
+      getName: () => Promise<string>;
+      databaseBackupNow: () => Promise<ElectronDatabaseResult>;
+      databaseExport: () => Promise<ElectronDatabaseResult>;
+      databaseImport: () => Promise<ElectronDatabaseResult>;
+      databaseGetBackupDir: () => Promise<ElectronDatabaseResult>;
+      databaseSetBackupDir: () => Promise<ElectronDatabaseResult>;
+      databaseReportPdf: (period: 'week' | 'month') => Promise<ElectronDatabaseResult>;
     };
   }
 }
@@ -61,6 +75,38 @@ export interface MeasurementType {
   description: string;
 }
 
+/** Faixa clínica tal como vem da API (rótulos iguais nas duas escalas). */
+export interface ClinicalBand {
+  index: number;
+  key: string;
+  label: string;
+  severity: string;
+  color: string;
+  range: string;
+}
+
+export interface ClinicalScale {
+  id: number;
+  name: string;
+  kind: 'standard' | 'custom';
+  is_system: boolean;
+  is_active: boolean;
+  bounds: number[];
+  bands: ClinicalBand[];
+}
+
+export interface ActiveScaleSummary {
+  id: number;
+  name: string;
+  kind: 'standard' | 'custom';
+  bounds: number[];
+  bands: ClinicalBand[];
+}
+
+export interface ScalesResponse {
+  data: ClinicalScale[];
+}
+
 export interface Measurement {
   id: number;
   date: string;
@@ -71,6 +117,7 @@ export interface Measurement {
   created_at: string;
   type: string;
   display_order: number;
+  classification?: ClinicalBand;
 }
 
 export interface MeasurementsResponse {
@@ -78,6 +125,15 @@ export interface MeasurementsResponse {
   total: number;
   limit: number;
   offset: number;
+  active_scale?: ActiveScaleSummary;
+}
+
+export interface SeverityCounts {
+  Alerta: number;
+  'Crítico': number;
+  Grave: number;
+  Extremo: number;
+  total: number;
 }
 
 export interface DashboardSummary {
@@ -91,12 +147,13 @@ export interface DashboardSummary {
   hba1c_estimated: number | null;
   is_diabetic: boolean;
   pct_in_target: number;
+  in_target_count: number;
+  active_scale: ActiveScaleSummary;
   alerts: {
-    hipo_alerta: number;
-    hiper_alerta: number;
-    grave: number;
-    gravissimo: number;
+    hypoglycemia: SeverityCounts;
+    hyperglycemia: SeverityCounts;
   };
+  distribution: Array<ClinicalBand & { count: number }>;
   last_measurement: Measurement | null;
   by_type: Array<{
     type: string;
@@ -113,7 +170,8 @@ export interface TrendsResponse {
 }
 
 export interface DistributionResponse {
-  data: Array<{ range: string; count: number }>;
+  data: Array<ClinicalBand & { count: number }>;
+  active_scale: ActiveScaleSummary;
 }
 
 export interface ByTypeResponse {
@@ -130,7 +188,14 @@ export interface ByTypeResponse {
 }
 
 export interface WeeklyResponse {
-  data: Array<{ dow: number; hour: number; avg_glucose: number; count: number }>;
+  data: Array<{
+    dow: number;
+    hour: number;
+    avg_glucose: number;
+    count: number;
+    classification: ClinicalBand;
+  }>;
+  active_scale: ActiveScaleSummary;
 }
 
 export interface CreateMeasurementInput {
@@ -140,52 +205,3 @@ export interface CreateMeasurementInput {
   glucose: number;
   notes?: string;
 }
-
-export const api = {
-  getTypes: () => fetchJson<MeasurementType[]>('/types'),
-  getMeasurements: (params?: { from?: string; to?: string; type?: string; limit?: number; offset?: number }) => {
-    const search = new URLSearchParams();
-    if (params?.from) search.set('from', params.from);
-    if (params?.to) search.set('to', params.to);
-    if (params?.type) search.set('type', params.type);
-    if (params?.limit) search.set('limit', String(params.limit));
-    if (params?.offset) search.set('offset', String(params.offset));
-    return fetchJson<MeasurementsResponse>(`/measurements?${search.toString()}`);
-  },
-  createMeasurement: (input: CreateMeasurementInput) => fetchJson<Measurement>('/measurements', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  }),
-  deleteMeasurement: (id: number) => fetchJson<{ ok: boolean }>(`/measurements/${id}`, { method: 'DELETE' }),
-  getSummary: (from?: string, to?: string) => {
-    const search = new URLSearchParams();
-    if (from) search.set('from', from);
-    if (to) search.set('to', to);
-    return fetchJson<DashboardSummary>(`/dashboard/summary?${search.toString()}`);
-  },
-  getTrends: (from?: string, to?: string, interval = 'day') => {
-    const search = new URLSearchParams();
-    if (from) search.set('from', from);
-    if (to) search.set('to', to);
-    search.set('interval', interval);
-    return fetchJson<TrendsResponse>(`/dashboard/trends?${search.toString()}`);
-  },
-  getDistribution: (from?: string, to?: string) => {
-    const search = new URLSearchParams();
-    if (from) search.set('from', from);
-    if (to) search.set('to', to);
-    return fetchJson<DistributionResponse>(`/dashboard/distribution?${search.toString()}`);
-  },
-  getByType: (from?: string, to?: string) => {
-    const search = new URLSearchParams();
-    if (from) search.set('from', from);
-    if (to) search.set('to', to);
-    return fetchJson<ByTypeResponse>(`/dashboard/by-type?${search.toString()}`);
-  },
-  getWeekly: (from?: string, to?: string) => {
-    const search = new URLSearchParams();
-    if (from) search.set('from', from);
-    if (to) search.set('to', to);
-    return fetchJson<WeeklyResponse>(`/dashboard/weekly?${search.toString()}`);
-  },
-};

@@ -25,16 +25,16 @@ def date_text(value, epoch):
 
 def time_text(value, epoch):
     if isinstance(value, datetime):
-        return value.strftime("%H:%M:%S")
+        return value.strftime("%H:%M")
     if isinstance(value, time):
-        return value.strftime("%H:%M:%S")
+        return value.strftime("%H:%M")
     if isinstance(value, (int, float)):
         converted = from_excel(value, epoch)
-        return converted.strftime("%H:%M:%S")
+        return converted.strftime("%H:%M")
     if isinstance(value, str):
-        for time_format in ("%H:%M", "%H:%M:%S", "%H.%M"):
+        for time_format in ("%H:%M", "%H:%M", "%H.%M"):
             try:
-                return datetime.strptime(value.strip(), time_format).strftime("%H:%M:%S")
+                return datetime.strptime(value.strip(), time_format).strftime("%H:%M")
             except ValueError:
                 continue
     raise ValueError(f"Hora inválida na planilha: {value!r}")

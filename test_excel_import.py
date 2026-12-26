@@ -36,7 +36,7 @@ class ExcelImportParserTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0], {
             "date": "2026-12-14",
-            "time": "08:30:00",
+            "time": "08:30",
             "type": "Jejum",
             "glucose": 95,
             "notes": "Importação teste",
