@@ -4,6 +4,7 @@ venv/
 dist/
 dist-electron/
 build/
+releases/
 __pycache__/
 *.pyc
 *.log

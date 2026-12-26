@@ -1,5 +1,5 @@
 ﻿; Sugar Control - machine-wide NSIS installer
-; Build: makensis /INPUTCHARSET UTF8 sugar_control_installer.nsi
+; Build: makensis /INPUTCHARSET UTF8 /DAPP_VERSION=1.0.6 sugar_control_installer.nsi
 
 Unicode true
 
@@ -8,7 +8,9 @@ Unicode true
 !include "nsDialogs.nsh"
 
 !define APP_NAME "Sugar Control"
-!define APP_VERSION "1.0.5"
+!ifndef APP_VERSION
+  !define APP_VERSION "0.0.0-dev"
+!endif
 !define APP_PUBLISHER "CASR-Solutions"
 !define APP_EXE "Sugar Control.exe"
 !define INSTALL_DIR "$PROGRAMFILES64\Sugar Control"
@@ -16,7 +18,7 @@ Unicode true
 !define UNINSTALLER_NAME "uninstall.exe"
 
 Name "${APP_NAME} ${APP_VERSION}"
-OutFile "Sugar Control Setup ${APP_VERSION}.exe"
+OutFile "releases\Sugar Control Setup ${APP_VERSION}.exe"
 InstallDir "${INSTALL_DIR}"
 RequestExecutionLevel admin
 ShowInstDetails show

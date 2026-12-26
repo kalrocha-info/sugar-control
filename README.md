@@ -83,7 +83,7 @@ e o compilador NSIS, e execute:
 
 O script prioriza automaticamente o `.venv\Scripts` do projeto e gera
 `Sugar Control.exe` e, quando o NSIS está disponível,
-`Sugar Control Setup 1.0.5.exe` na raiz do projeto (compilado em modo Unicode com
+`releases\Sugar Control Setup 1.0.6.exe` (compilado em modo Unicode com
 entrada UTF-8). O instalador instala em `C:\Program Files\Sugar Control` e
 solicita elevação do Windows. Ele oferece atualização, reinstalação e
 desinstalação: atualizar/reinstalar preserva o banco em
